@@ -545,7 +545,11 @@ async def start(client, message):
 
         if result is None:
             return await message.reply(
-                "<b>❌ Link generation failed. Please try again later</b>"
+                "<b>❌ Link generation failed. Please try again later.\n\n"
+                "🌟 Buy Premium for ad-free, uninterrupted service!</b>",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💎 Click Here To Buy Premium", url="https://t.me/HeroFlixx/49")]
+                ]),
             )
 
         if result is False:
