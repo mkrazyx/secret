@@ -168,6 +168,8 @@ class Database:
 db = Database(DATABASE_URI, DATABASE_NAME)
 
 HTTP_SESSION = None
+OWNER_ALERT_COOLDOWN = 600
+_last_owner_alert = 0.0
 
 async def get_http_session():
     global HTTP_SESSION
@@ -467,17 +469,62 @@ async def get_shortlink(chat_id, link, client=None):
             except Exception as notify_error:
                 logger.error("Failed to send admin notification: %s", notify_error)
 
+    async def notify_owner_all_down(primary_err, secondary_err):
+        global _last_owner_alert
+        now = asyncio.get_running_loop().time()
+        if not client or now - _last_owner_alert < OWNER_ALERT_COOLDOWN:
+            return
+        _last_owner_alert = now
+
+        primary_err = " ".join(primary_err.split())[:200] or "Unknown error"
+        secondary_err = " ".join(secondary_err.split())[:200] or "Unknown error"
+
+        chat_line = field('💬 Chat', chat_id)
+        try:
+            chat = await client.get_chat(chat_id)
+            title = escape(str(chat.title or chat_id))
+            if chat.username:
+                url = f"https://t.me/{chat.username}"
+            elif str(chat_id).startswith("-100"):
+                url = f"https://t.me/c/{str(chat_id)[4:]}/1"
+            else:
+                url = None
+            if url:
+                chat_line = f'<b>💬 Chat:</b> <a href="{url}">{title}</a>'
+            else:
+                chat_line = f'<b>💬 Chat:</b> {title}'
+        except Exception:
+            pass
+
+        try:
+            await client.send_message(
+                OWNER_ID,
+                "<b>🚨 Both Shorteners Failed\n━━━━━━━━━━━━━━</b>\n"
+                f"{field('🗃 Primary', primary_site)}\n"
+                f"{field('❗ Error', primary_err)}\n"
+                f"{field('🗃 Backup', secondary_site)}\n"
+                f"{field('❗ Error', secondary_err)}\n"
+                f"{chat_line}",
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception as e:
+            logger.error("Failed to notify owner: %s", e)
+
+    primary_error = ""
     try:
         return await _request_shorten(primary_site, primary_api)
     except Exception as first_error:
+        primary_error = str(first_error)
         logger.warning("Primary shortener failed: %s", first_error)
-        await notify_admin(str(first_error), primary_site)
+        await notify_admin(primary_error, primary_site)
 
     try:
         return await _request_shorten(secondary_site, secondary_api)
     except Exception as second_error:
         logger.error("Secondary shortener failed: %s", second_error)
         await notify_admin(str(second_error), secondary_site)
+        await notify_owner_all_down(primary_error, str(second_error))
         raise RuntimeError("All shorteners are down.") from second_error
 
 async def extract_v2(text):
