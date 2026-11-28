@@ -20,40 +20,33 @@ DATABASE_NAME = environ.get('DATABASE_NAME', "heroflix")
 COLLECTION_NAME = environ.get('COLLECTION_NAME', 'heroflix')
 
 CAPTION_INDEX_CHANNEL = int(environ.get('CAPTION_INDEX_CHANNEL', '-1002299214709'))
-CHANNELS = [int(ch) if id_pattern.search(ch) else ch for ch in environ.get('CHANNELS', '-1001638006524').split()] + [CAPTION_INDEX_CHANNEL]
-PREMIUM_LOG = int(environ.get('PREMIUM_LOG', '-1003911194697'))
+CHANNELS = list(dict.fromkeys(
+    [int(ch) if id_pattern.search(ch) else ch for ch in environ.get('CHANNELS', '-1001638006524').split()]
+    + [CAPTION_INDEX_CHANNEL]
+))
+
 PICS = environ.get("PICS", "https://imgur.com/37TUeot")
 FORCE = "https://telegram.me/+W6BkAHSGGME3OGY1"
 OWNER = int(environ.get('OWNER', '1058015838'))
-
+premium_log = environ.get('PREMIUM_LOG', '-1003911194697')
+PREMIUM_LOG = int(premium_log) if premium_log else None
 
 auth_channel = environ.get('AUTH_CHANNEL', '-1002048881772')
 AUTH_CHANNEL = int(auth_channel) if auth_channel and id_pattern.search(auth_channel) else None
 
-PORT = environ.get("PORT", "8080")
+PORT = int(environ.get("PORT", "8080"))
 CHNL_LNK = environ.get('CHNL_LNK', 'HEROFLiX')
-PREMIUM_GROUP_ID = environ.get('PREMIUM_GROUP_ID', '-1003982795858')
+premium_group = environ.get('PREMIUM_GROUP_ID', '-1003982795858')
+PREMIUM_GROUP_ID = int(premium_group) if premium_group else None
 PREMIUM_PERMANENT_LINK = environ.get('PREMIUM_PERMANENT_LINK', 'https://t.me/+n0ENmAyL2l0wZmQ1')
 PREMIUM_UPI_ID = environ.get('PREMIUM_UPI_ID', 'karthik.slice@ibl')
 PREMIUM_QR = environ.get('PREMIUM_QR', 'https://imgur.com/2dzYsbY')
-SUPPORT_CHAT = environ.get('SUPPORT_CHAT', 'herofeedbot')
 SPELL_CHECK_REPLY = is_enabled(environ.get("SPELL_CHECK_REPLY", "True"), True)
 
-# ==================== BOT TEXT ====================
 START_TXT = """<b>🌀 Unlimited Movies, Series, Anime
 🔆 New Releases Upload Every Day
 ♻️ 24 x 7 Service 📆 Daily Updates
 🔗 No Ads or Links 🗃 Direct Files</b>"""
-
-STATUS_TXT = """<b>★ Tᴏᴛᴀʟ Fɪʟᴇs: <code>{}</code>
-★ Tᴏᴛᴀʟ Usᴇʀs: <code>{}</code>
-★ Tᴏᴛᴀʟ Cʜᴀᴛs: <code>{}</code>
-★ Usᴇᴅ Sᴛᴏʀᴀɢᴇ: <code>{}</code>
-★ Fʀᴇᴇ Sᴛᴏʀᴀɢᴇ: <code>{}</code></b>"""
-
-LOG_TEXT_P = """#NewUser
-ID - <code>{}</code>
-Nᴀᴍᴇ - {}"""
 
 NO_RESULTS = """<b><i>💢 No Results For Your Search❗️
 
@@ -63,13 +56,4 @@ NO_RESULTS = """<b><i>💢 No Results For Your Search❗️
 
 CAPTION = '<a href="https://telegram.me/HeroFlix"><b>{file_name}</b></a>'
 
-RESTART_TXT = """
-<b>♻️ Bot Restarted</b>"""
-
 LOGO = '🔆彡[ HEROFLiX ]彡🔆'
-
- 
- 
-
- 
- 
