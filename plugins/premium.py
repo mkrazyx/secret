@@ -1,198 +1,177 @@
-import os
-import logging
 import asyncio
-from datetime import datetime, timedelta, timezone
-from pyrogram import Client, filters, enums
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatJoinRequest, ChatMemberUpdated
-from pyrogram.errors import MessageNotModified
-from database.users_chats_db import db
+import logging
+from datetime import datetime, timedelta
+from functools import wraps
+from html import escape
+
+from pyrogram import Client, enums, filters
+from pyrogram.errors import MessageNotModified, PeerIdInvalid, UserNotParticipant
+from pyrogram.types import CallbackQuery, ChatJoinRequest, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup
+
 from info import *
+from utils import db, delete_later, is_premium_user, now_utc, user_link
 
 logger = logging.getLogger(__name__)
-OWNER_ID = int(OWNER)
-PREMIUM_LOG_ID = int(PREMIUM_LOG) if PREMIUM_LOG else None
 
-def premium_col():
-    if hasattr(db, 'premium_users') and getattr(db, 'premium_users') is not None:
-        return getattr(db, 'premium_users')
-    if hasattr(db, 'db') and hasattr(db.db, 'premium_users'):
-        return getattr(db.db, 'premium_users')
-    return db.get_collection('premium_users')
+PLANS = {
+    "30d": (30, "1 Month", 40),
+    "60d": (60, "2 Months", 80),
+    "180d": (180, "6 Months", 240),
+    "365d": (365, "1 Year", 480),
+}
+PREMIUMS_PAGE_SIZE = 15
+INTENT_TTL = timedelta(days=1)
+DOUBLE_APPROVE_WINDOW = timedelta(minutes=10)
+PROOF_LOCKS = {}
 
-def aux_col(name):
-    if hasattr(db, name) and getattr(db, name) is not None:
-        return getattr(db, name)
-    if hasattr(db, 'db') and hasattr(db.db, name):
-        return getattr(db.db, name)
-    return db.get_collection(name)
+def plan_lines():
+    return "\n".join(
+        f"{'🔹' if i % 2 == 0 else '🔸'} ₹{price}{' ' * (7 - 2 * len(str(price)))}– {name}"
+        for i, (_, name, price) in enumerate(PLANS.values())
+    )
 
-def now_utc():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+PREMIUM_MENU_TEXT = f"<b>🌟 Choose Your Plan:-\n\n{plan_lines()}</b>"
+PAYMENT_TEXT = (
+    "<b>📸 Use QR CODE or UPI ID to Pay:\n\n💳 UPI ID:</b>"
+    f" <code>{PREMIUM_UPI_ID}</code>\n\n<b><u>🌟 Choose Your Plan:-</u>\n{plan_lines()}</b>"
+)
+MENU_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Click Here To Pay", callback_data="click_here_to_pay")]])
 
 def fmt_date(dt):
     return (dt + timedelta(hours=5, minutes=30)).strftime("%d %b, %Y") if isinstance(dt, datetime) else "N/A"
 
-async def fetch_user_name(client, uid):
-    try:
-        user = await client.get_users(int(uid))
-        return user.first_name or user.username or "User"
-    except Exception:
-        logger.exception("Failed to fetch user %s", uid)
-        return "User"
-
-def user_link(name, uid):
-    return f"<b>👤 User: <a href='tg://user?id={uid}'>{name}</a></b> (<code>{uid}</code>)"
-
-async def get_user_display(client, uid, fallback_name="User"):
-    name = await fetch_user_name(client, uid)
-    if name == "User" and fallback_name != "User":
-        name = fallback_name
-    return user_link(name, uid)
-
-async def is_premium_user(client, user_id):
-    if int(user_id) == OWNER_ID:
-        return True
-    return bool(await premium_col().find_one({
-        "user_id": int(user_id),
-        "active": True,
-        "expires_at": {"$gt": now_utc()},
-    }))
-
-def get_plan_keyboard(uid):
+def plan_keyboard(uid):
+    buttons = [
+        InlineKeyboardButton(f"{name} - ₹{price}", callback_data=f"selplan_{uid}_{key}_{price}")
+        for key, (_, name, price) in PLANS.items()
+    ]
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("1 Month - ₹40", callback_data=f"selplan_{uid}_30d_40"),
-         InlineKeyboardButton("2 Months - ₹80", callback_data=f"selplan_{uid}_60d_80")],
-        [InlineKeyboardButton("6 Months - ₹240", callback_data=f"selplan_{uid}_180d_240"),
-         InlineKeyboardButton("1 Year - ₹480", callback_data=f"selplan_{uid}_365d_480")],
+        buttons[:2],
+        buttons[2:],
         [InlineKeyboardButton("❌ Cancel", callback_data=f"min_rej_{uid}")],
     ])
 
-def parse_plan_duration(duration_str):
-    plans = {"30d": (30, "1 Month"), "60d": (60, "2 Months"), "180d": (180, "6 Months"), "365d": (365, "1 Year")}
-    if duration_str not in plans:
-        raise ValueError("Invalid or expired plan duration selected.")
-    days, name = plans[duration_str]
-    return timedelta(days=days), name
+def is_admin(chat, user_id):
+    return chat.id == PREMIUM_LOG or (chat.type == enums.ChatType.PRIVATE and user_id == OWNER)
 
-def premium_admin_chat(_, __, message):
-    if PREMIUM_LOG_ID is not None and message.chat.id == PREMIUM_LOG_ID:
-        return True
-    return bool(message.from_user and message.from_user.id == OWNER_ID and message.chat.type == enums.ChatType.PRIVATE)
+async def admin_chat_filter(_, __, message):
+    return is_admin(message.chat, message.from_user.id if message.from_user else None)
 
-def premium_admin_callback(callback):
-    if callback.message and PREMIUM_LOG_ID is not None and callback.message.chat.id == PREMIUM_LOG_ID:
-        return True
-    return bool(callback.from_user and callback.from_user.id == OWNER_ID and callback.message and callback.message.chat.type == enums.ChatType.PRIVATE)
+admin_chat = filters.create(admin_chat_filter)
 
-async def safe_edit_message(message, text, reply_markup=None):
-    try:
-        await message.edit_text(text, reply_markup=reply_markup, parse_mode=enums.ParseMode.HTML)
-        return True
-    except MessageNotModified:
-        return True
-    except Exception:
-        logger.exception("Premium text edit failed")
-    try:
-        await message.edit_caption(text, reply_markup=reply_markup, parse_mode=enums.ParseMode.HTML)
-        return True
-    except MessageNotModified:
-        return True
-    except Exception:
-        logger.exception("Premium caption edit failed")
-        return False
-
-async def notify_owner(client, text):
-    try:
-        sent = await client.send_message(OWNER_ID, text, disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML)
-        return sent
-    except Exception:
-        logger.exception("Failed notifying OWNER")
-        return None
-
-async def resolve_log_peer(client):
-    try:
-        await client.get_chat(PREMIUM_LOG_ID)
-        return True
-    except Exception:
-        logger.exception("Failed to resolve PREMIUM_LOG %s", PREMIUM_LOG_ID)
-        return False
-
-async def safe_premium_log(client, text):
-    if PREMIUM_LOG_ID is not None:
+def admin_only(func):
+    @wraps(func)
+    async def wrapper(client, callback):
+        if not callback.message or not is_admin(callback.message.chat, callback.from_user.id):
+            return await callback.answer("⛔ Unauthorized", show_alert=True)
         try:
-            await client.get_chat(PREMIUM_LOG_ID)
+            return await func(client, callback)
         except Exception:
-            pass
-            
-        try:
-            return await client.send_message(
-                PREMIUM_LOG_ID, 
-                text, 
-                parse_mode=enums.ParseMode.HTML, 
-                disable_web_page_preview=True
-            )
-        except Exception:
-            logger.exception("PREMIUM_LOG text delivery failed to %s", PREMIUM_LOG_ID)
-    
-    return await notify_owner(client, text)
+            logger.exception("Premium callback %s failed", callback.data)
+            try:
+                await callback.answer("❌ Something went wrong, check /logs", show_alert=True)
+            except Exception:
+                pass
+    return wrapper
 
-async def safe_kick(client, user_id):
-    if not PREMIUM_GROUP_ID:
-        return True
-        
-    cid = int(PREMIUM_GROUP_ID)
-    user_disp = await get_user_display(client, user_id)
-    
-    # --- ATTEMPT 1 ---
+async def edit_message(message, text, markup=None):
     try:
-        await client.get_chat(cid)
+        if message.media:
+            await message.edit_caption(text, reply_markup=markup)
+        else:
+            await message.edit_text(text, reply_markup=markup)
+    except MessageNotModified:
+        pass
+    except Exception:
+        logger.exception("Could not edit the premium message")
+
+async def warm_peer(client, chat_id):
+    try:
+        await client.get_chat(chat_id)
     except Exception:
         pass
 
+async def get_name(client, uid):
     try:
-        await client.ban_chat_member(cid, int(user_id))
-        await asyncio.sleep(0.3)
-        await client.unban_chat_member(cid, int(user_id))
-        return True
-    except Exception as exc:
-        err_str = str(exc)
-        if "USER_NOT_PARTICIPANT" in err_str or "PEER_ID_INVALID" in err_str:
-            return True
-            
-        logger.exception("Premium member removal failed (1) for %s: %s", user_id, exc)
-        await safe_premium_log(client, f"<b>⚠️ Expired User Kick Failed (1)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {exc}")
+        user = await client.get_users(uid)
+        return user.first_name or user.username or "User"
+    except Exception:
+        logger.warning("Could not fetch user %s", uid)
+        return "User"
 
-    # --- 60 SECOND DELAY ---
-    await asyncio.sleep(60)
+def user_line(uid, name):
+    return f"<b>👤 User: {user_link(uid, name)}</b> (<code>{uid}</code>)"
 
-    # --- ATTEMPT 2 ---
-    try:
+async def user_display(client, uid):
+    return user_line(uid, await get_name(client, uid))
+
+ADMIN_CHATS = [chat_id for chat_id in (PREMIUM_LOG, OWNER) if chat_id]
+
+async def log_premium(client, text):
+    for chat_id in ADMIN_CHATS:
+        await warm_peer(client, chat_id)
         try:
-            await client.get_chat(cid)
+            return await client.send_message(chat_id, text, disable_web_page_preview=True)
         except Exception:
-            pass
-            
-        await client.ban_chat_member(cid, int(user_id))
-        await asyncio.sleep(0.3)
-        await client.unban_chat_member(cid, int(user_id))
-        
-        await safe_premium_log(client, f"<b>✅ Expired User Kick Successful</b>\n{user_disp}")
+            logger.exception("Premium log delivery failed to %s", chat_id)
+
+async def remove_member(client, user_id):
+    """Ban and unban the user so they leave the premium group. Returns True when they are gone."""
+    if not PREMIUM_GROUP_ID:
         return True
-    except Exception as retry_err:
-        logger.exception("Premium member removal failed (2) for %s: %s", user_id, retry_err)
-        await safe_premium_log(client, f"<b>⚠️ Expired User Kick Failed (2)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {retry_err}\n<b>♻ Retrying in Next Loop</b>")
-        return False
 
-PREMIUM_MENU_TEXT = (
-    "<b>🌟 Choose Your Plan:-\n\n"
-    "🔹 ₹40   – 1 Month\n"
-    "🔸 ₹80   – 2 Months\n"
-    "🔹 ₹240 – 6 Months\n"
-    "🔸 ₹480 – 1 Year</b>"
-)
+    user_disp = await user_display(client, user_id)
+    for attempt in (1, 2):
+        try:
+            await warm_peer(client, PREMIUM_GROUP_ID)
+            await client.ban_chat_member(PREMIUM_GROUP_ID, user_id)
+            await asyncio.sleep(0.3)
+            await client.unban_chat_member(PREMIUM_GROUP_ID, user_id)
+        except UserNotParticipant:
+            return True
+        except PeerIdInvalid:
+            await log_premium(
+                client,
+                f"<b>⚠️ Could Not Remove Expired User\n\n{user_disp}\n"
+                "❓ Reason: the bot no longer knows this user, remove them from the premium group manually</b>",
+            )
+            return True
+        except Exception as exc:
+            logger.exception("Premium member removal failed (%s) for %s", attempt, user_id)
+            if attempt == 1:
+                await log_premium(client, f"<b>⚠️ Expired User Kick Failed (1)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {escape(str(exc))}")
+                await asyncio.sleep(60)
+                continue
+            await log_premium(
+                client,
+                f"<b>⚠️ Expired User Kick Failed (2)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {escape(str(exc))}\n<b>♻ Retrying in Next Loop</b>",
+            )
+            return False
+        if attempt == 2:
+            await log_premium(client, f"<b>✅ Expired User Kick Successful</b>\n{user_disp}")
+        return True
 
-def premium_menu_markup():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Click Here To Pay", callback_data="click_here_to_pay")]])
+async def clear_proofs(client, intent, keep_id=None):
+    """Delete the user's earlier proof posts from the admin chats; if one cannot be deleted, strip its buttons."""
+    for admin_id, msg_id in ((intent or {}).get("admin_msg_ids") or {}).items():
+        if keep_id is not None and int(msg_id) == keep_id:
+            continue
+        try:
+            await client.delete_messages(int(admin_id), int(msg_id))
+        except Exception:
+            try:
+                await client.edit_message_reply_markup(int(admin_id), int(msg_id), None)
+            except Exception:
+                pass
+
+async def plan_dates(uid, key):
+    """Returns (existing, plan name, price, new expiry); extends the current plan when it is still active."""
+    days, name, price = PLANS[key]
+    now = now_utc()
+    existing = await db.premium.find_one({"user_id": uid, "active": True})
+    current = existing.get("expires_at") if existing else None
+    start = current if isinstance(current, datetime) and current > now else now
+    return existing, name, price, start + timedelta(days=days)
 
 @Client.on_message(filters.command("premium") & filters.private)
 @Client.on_callback_query(filters.regex(r"^buy_premium_start$"))
@@ -200,9 +179,9 @@ async def premium_menu(client, update):
     try:
         if isinstance(update, CallbackQuery):
             await update.answer()
-            await update.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=premium_menu_markup(), parse_mode=enums.ParseMode.HTML)
+            await update.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
         else:
-            await update.reply_text(PREMIUM_MENU_TEXT, reply_markup=premium_menu_markup(), parse_mode=enums.ParseMode.HTML)
+            await update.reply_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
     except Exception:
         logger.exception("Premium menu failed")
 
@@ -210,281 +189,247 @@ async def premium_menu(client, update):
 async def premium_try_again(client, callback):
     try:
         await callback.answer()
-        await callback.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=premium_menu_markup(), parse_mode=enums.ParseMode.HTML)
+        await callback.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
     except Exception:
         logger.exception("Premium Try Again failed for user %s", callback.from_user.id)
 
 @Client.on_callback_query(filters.regex(r"^click_here_to_pay$"))
 async def click_here_to_pay_cb(client, callback):
+    await callback.answer()
+    chat_id = callback.message.chat.id
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("✅ I Paid", callback_data="minimal_send_proof")]])
     try:
-        await callback.answer()
-        try:
-            await callback.message.delete()
-        except Exception:
-            logger.exception("Failed deleting premium payment menu for user %s", callback.from_user.id)
-        await client.send_photo(
-            callback.message.chat.id,
-            photo=PREMIUM_QR,
-            caption = "<b>📸 Use QR CODE or UPI ID to Pay:\n\n💳 UPI ID:</b> <code>karthik.slice@ibl</code>\n\n<b><u>🌟 Choose Your Plan:-</u>\n🔹 ₹40   – 1 Month\n🔸 ₹80   – 2 Months\n🔹 ₹240 – 6 Months\n🔸 ₹480 – 1 Year</b>",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ I Paid", callback_data="minimal_send_proof")]]),
-            parse_mode=enums.ParseMode.HTML,
-        )
+        await client.send_photo(chat_id, photo=PREMIUM_QR, caption=PAYMENT_TEXT, reply_markup=markup)
     except Exception:
-        logger.exception("Premium payment page failed for user %s", callback.from_user.id)
+        logger.exception("Could not send the payment QR, check PREMIUM_QR")
+        await client.send_message(chat_id, PAYMENT_TEXT, reply_markup=markup)
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
 
 @Client.on_callback_query(filters.regex(r"^minimal_send_proof$"))
 async def send_proof_cb(client, callback):
-    # 1. Attempt Database Update Safely
     try:
-        col = aux_col("user_payment_intents")
-        if col is not None:
-            await col.update_one(
-                {"user_id": callback.from_user.id},
-                {"$set": {"action": "i_paid_clicked", "timestamp": now_utc(), "admin_msg_ids": {}}},
-                upsert=True,
-            )
+        await db.intents.update_one(
+            {"user_id": callback.from_user.id},
+            {"$set": {"action": "i_paid_clicked", "timestamp": now_utc()}, "$setOnInsert": {"admin_msg_ids": {}}},
+            upsert=True,
+        )
     except Exception:
         logger.exception("Failed to save intent for user %s", callback.from_user.id)
-        
-    # 2. Progress the UI regardless of DB warnings
+
     await callback.answer()
     try:
         await callback.message.delete()
     except Exception:
         pass
-        
+
     await client.send_message(
         callback.message.chat.id,
         "<b>📸 Send Payment Proof!\n\nPlease upload your transaction screenshot for verification!</b>",
-        parse_mode=enums.ParseMode.HTML,
     )
 
 @Client.on_message(filters.private & (filters.photo | filters.document) & ~filters.command(["start", "premium"]))
 async def screenshot_handler(client, message):
-    user_id = message.from_user.id
-    is_valid_intent = False
-    
-    # 1. Safely check the user_payment_intents collection
-    try:
-        col_intent = aux_col("user_payment_intents")
-        if col_intent is not None:
-            doc = await col_intent.find_one({"user_id": user_id})
-            if doc:
-                timestamp = doc.get("timestamp")
-                # Ensure the intent hasn't expired (24 hours)
-                if isinstance(timestamp, datetime) and now_utc() - timestamp <= timedelta(days=1):
-                    is_valid_intent = True
-                
-                # Clean up previous admin messages if they exist
-                if doc.get("admin_msg_ids"):
-                    for admin_id, msg_id in doc["admin_msg_ids"].items():
-                        try:
-                            await client.delete_messages(chat_id=int(admin_id), message_ids=int(msg_id))
-                        except Exception:
-                            pass
-    except Exception:
-        pass
-
-    # If no valid intent, silently ignore
-    if not is_valid_intent:
+    user = message.from_user
+    if not user:
         return
 
-    # 2. Extract raw file ID directly (Original Working Method)
-    fid = message.photo.file_id if message.photo else message.document.file_id
-    name = message.from_user.first_name if message.from_user else "User"
-    caption = f"<b>🔔 New Payment Verification!</b>\n\n{user_link(name, user_id)}"
-    
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Approve", callback_data=f"min_app_{user_id}"),
-        InlineKeyboardButton("❌ Reject", callback_data=f"min_rej_{user_id}")
+    async with PROOF_LOCKS.setdefault(user.id, asyncio.Lock()):
+        await handle_proof(client, message, user)
+
+async def handle_proof(client, message, user):
+    try:
+        intent = await db.intents.find_one({"user_id": user.id})
+    except Exception:
+        logger.exception("Could not read the payment intent of %s", user.id)
+        return
+
+    if not intent:
+        return
+
+    timestamp = intent.get("timestamp")
+    if not isinstance(timestamp, datetime) or now_utc() - timestamp > INTENT_TTL:
+        return
+
+    await clear_proofs(client, intent)
+
+    file_id = message.photo.file_id if message.photo else message.document.file_id
+    send = client.send_photo if message.photo else client.send_document
+    caption = f"<b>🔔 New Payment Verification!</b>\n\n{user_line(user.id, user.first_name)}"
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Approve", callback_data=f"min_app_{user.id}"),
+        InlineKeyboardButton("❌ Reject", callback_data=f"min_rej_{user.id}"),
     ]])
 
     admin_msg_ids = {}
-
-    # 3. Try sending to PREMIUM_LOG first
-    if PREMIUM_LOG_ID and await resolve_log_peer(client):
+    for chat_id in ADMIN_CHATS:
+        await warm_peer(client, chat_id)
         try:
-            if message.photo:
-                sent_msg = await client.send_photo(PREMIUM_LOG_ID, fid, caption=caption, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-            else:
-                sent_msg = await client.send_document(PREMIUM_LOG_ID, fid, caption=caption, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-            
-            if sent_msg:
-                admin_msg_ids[str(PREMIUM_LOG_ID)] = sent_msg.id
+            sent = await send(chat_id, file_id, caption=caption, reply_markup=markup)
         except Exception:
-            logger.exception("Failed sending to PREMIUM_LOG, falling back to OWNER")
+            logger.exception("Sending the payment proof to %s failed", chat_id)
+            continue
+        admin_msg_ids[str(chat_id)] = sent.id
+        break
 
-    # 4. Fallback to OWNER if log delivery failed or is not set
     if not admin_msg_ids:
-        try:
-            if message.photo:
-                sent_msg = await client.send_photo(OWNER_ID, fid, caption=caption, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-            else:
-                sent_msg = await client.send_document(OWNER_ID, fid, caption=caption, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-            
-            if sent_msg:
-                admin_msg_ids[str(OWNER_ID)] = sent_msg.id
-        except Exception:
-            logger.exception("OWNER screenshot fallback failed")
+        return await message.reply_text(
+            "<b>⚠️ Payment Verification Failed.</b>\n\nPlease try again.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Try Again", callback_data="buy_premium_start2")]]),
+        )
 
-    # 5. If successful, notify user and update DB
-    if admin_msg_ids:
-        await message.reply_text("<b>✅ Payment proof submitted for verification, Please Wait.</b>", parse_mode=enums.ParseMode.HTML)
-        try:
-            if col_intent is not None:
-                await col_intent.update_one(
-                    {"user_id": user_id},
-                    {"$set": {"admin_msg_ids": admin_msg_ids, "action": "screenshot_sent", "timestamp": now_utc()}},
-                    upsert=True
-                )
-        except Exception:
-            pass
-    else:
-        await message.reply_text("<b>⚠️ Payment Verification Failed.</b>\n\nPlease try again.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Try Again", callback_data="buy_premium_start2")]]), parse_mode=enums.ParseMode.HTML)
+    await message.reply_text("<b>✅ Payment proof submitted for verification, Please Wait.</b>")
+    try:
+        await db.intents.update_one(
+            {"user_id": user.id},
+            {"$set": {"admin_msg_ids": admin_msg_ids, "action": "screenshot_sent", "timestamp": now_utc()}},
+        )
+    except Exception:
+        logger.exception("Could not save the payment proof of %s", user.id)
 
-
-@Client.on_message(filters.command("approve") & filters.create(premium_admin_chat))
+@Client.on_message(filters.command("approve") & admin_chat)
 async def approve_command(client, message):
     try:
-        if len(message.command) < 2:
-            return await message.reply_text("<b>⚠️ Usage: /approve [user_id]</b>", parse_mode=enums.ParseMode.HTML)
         uid = int(message.command[1])
-        await aux_col("admin_approval_sessions").update_one({"admin_id": OWNER_ID}, {"$set": {"target_user_id": uid}}, upsert=True)
-        await message.reply_text(f"<b>💎 Select Premium Plan</b>\n\n{await get_user_display(client, uid)}", reply_markup=get_plan_keyboard(uid), parse_mode=enums.ParseMode.HTML)
-    except Exception:
-        logger.exception("Premium /approve failed")
-        await message.reply_text("<b>❌ Error processing approval command.</b>", parse_mode=enums.ParseMode.HTML)
+    except (IndexError, ValueError):
+        return await message.reply_text("<b>⚠️ Usage: /approve [user_id]</b>")
+    await message.reply_text(
+        f"<b>💎 Select Premium Plan</b>\n\n{await user_display(client, uid)}",
+        reply_markup=plan_keyboard(uid),
+    )
 
 @Client.on_callback_query(filters.regex(r"^min_app_"))
+@admin_only
 async def approve_button(client, callback):
-    if not premium_admin_callback(callback):
-        return await callback.answer("Unauthorized.", show_alert=True)
-    try:
-        uid = int(callback.data.split("_")[-1])
-        await aux_col("admin_approval_sessions").update_one({"admin_id": OWNER_ID}, {"$set": {"target_user_id": uid}}, upsert=True)
-        await callback.answer()
-        await safe_edit_message(callback.message, "<b>💎 Select Premium Plan</b>", get_plan_keyboard(uid))
-    except Exception:
-        logger.exception("Premium approval button failed for user %s", callback.from_user.id)
+    uid = int(callback.data.split("_")[-1])
+    await callback.answer()
+    await edit_message(callback.message, "<b>💎 Select Premium Plan</b>", plan_keyboard(uid))
 
 @Client.on_callback_query(filters.regex(r"^selplan_"))
+@admin_only
 async def select_plan(client, callback):
-    if not premium_admin_callback(callback):
-        return await callback.answer("Unauthorized.", show_alert=True)
-    try:
-        _, uid_text, duration, price = callback.data.split("_")
-        uid = int(uid_text)
-        delta, plan = parse_plan_duration(duration)
-        now = now_utc()
-        existing = await premium_col().find_one({"user_id": uid, "active": True})
-        start = existing.get("expires_at") if existing and isinstance(existing.get("expires_at"), datetime) and existing.get("expires_at") > now else now
-        exp = start + delta
-        await callback.answer()
-        await safe_edit_message(callback.message, f"<b>💎 Preview Panel</b>\n\n{await get_user_display(client, uid)}\n<b>✨ Plan:</b> {plan} | ₹{price}\n<b>📆 Expiry:</b> {fmt_date(exp)}", InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ Confirm", callback_data=f"confact_{uid}_{duration}_{price}"), InlineKeyboardButton("◀ Back", callback_data=f"min_app_{uid}")],
-            [InlineKeyboardButton("❌ Cancel", callback_data=f"min_rej_{uid}")]
-        ]))
-    except Exception:
-        logger.exception("Premium plan selection failed")
+    _, uid_text, key, _ = callback.data.split("_")
+    uid = int(uid_text)
+    if key not in PLANS:
+        return await callback.answer("Invalid or expired plan", show_alert=True)
+    _, plan, price, exp = await plan_dates(uid, key)
+    await callback.answer()
+    await edit_message(
+        callback.message,
+        f"<b>💎 Preview Panel</b>\n\n{await user_display(client, uid)}\n"
+        f"<b>✨ Plan:</b> {plan} | ₹{price}\n<b>📆 Expiry:</b> {fmt_date(exp)}",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Confirm", callback_data=f"confact_{uid}_{key}_{price}"),
+             InlineKeyboardButton("◀ Back", callback_data=f"min_app_{uid}")],
+            [InlineKeyboardButton("❌ Cancel", callback_data=f"min_rej_{uid}")],
+        ]),
+    )
 
 @Client.on_callback_query(filters.regex(r"^confact_"))
+@admin_only
 async def confirm_activation(client, callback):
-    if not premium_admin_callback(callback):
-        return await callback.answer("Unauthorized.", show_alert=True)
-    try:
-        _, uid_text, duration, price = callback.data.split("_")
-        uid = int(uid_text)
-        delta, plan = parse_plan_duration(duration)
-        now = now_utc()
-        col = premium_col()
-        existing = await col.find_one({"user_id": uid, "active": True})
-        start = existing.get("expires_at") if existing and isinstance(existing.get("expires_at"), datetime) and existing.get("expires_at") > now else now
-        exp = start + delta
-        name = await fetch_user_name(client, uid)
+    _, uid_text, key, _ = callback.data.split("_")
+    uid = int(uid_text)
+    if key not in PLANS:
+        return await callback.answer("Invalid or expired plan", show_alert=True)
 
-        # 1. Update Database FIRST to prevent group-join race conditions
-        await col.update_one({"user_id": uid}, {"$set": {
-            "user_id": uid, "username": name, "plan": plan, "price": price,
-            "purchased_at": now, "expires_at": exp, "active": True,
-            "reminders": {"1_day": False}
-        }}, upsert=True)
+    existing, plan, price, exp = await plan_dates(uid, key)
+    purchased = existing.get("purchased_at") if existing else None
+    if isinstance(purchased, datetime) and now_utc() - purchased < DOUBLE_APPROVE_WINDOW:
+        await callback.answer("⚠️ Already activated a moment ago, not extending again", show_alert=True)
+        return await edit_message(callback.message, f"<b>⚠️ Already Activated</b>\n{await user_display(client, uid)}")
+    name = await get_name(client, uid)
 
-        # 2. Unban and approve join request
-        if PREMIUM_GROUP_ID:
-            try:
-                cid = int(PREMIUM_GROUP_ID)
-                await client.unban_chat_member(cid, uid)
-                await client.approve_chat_join_request(cid, uid)
-            except Exception:
-                logger.exception("Premium group activation failed for user %s", uid)
-        
-        await aux_col("admin_approval_sessions").delete_one({"admin_id": OWNER_ID})
-        await aux_col("user_payment_intents").delete_one({"user_id": uid})
-        
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("✨ Premium Group", url=PREMIUM_PERMANENT_LINK)]]) if PREMIUM_PERMANENT_LINK else None
+    # The database is updated first so the join request handler already sees the new plan.
+    await db.premium.update_one({"user_id": uid}, {"$set": {
+        "user_id": uid, "username": name, "plan": plan, "price": price,
+        "purchased_at": now_utc(), "expires_at": exp, "active": True,
+        "reminders": {"1_day": False},
+    }}, upsert=True)
+
+    if PREMIUM_GROUP_ID:
         try:
-            await client.send_message(uid, f"<b>{'🌟 Premium Membership Renewed ✅' if existing else '🌟 Premium Membership Active ✅'}</b>\n\n<b>💰 Plan:</b> {plan} | ₹{price}\n<b>⌛ Expiry:</b> {fmt_date(exp)}", reply_markup=markup, parse_mode=enums.ParseMode.HTML)
-        except Exception:
-            logger.exception("Failed notifying premium user %s about activation", uid)
-            
-        await safe_premium_log(client, f"<b>{'🌟 Premium Renewed ✅' if existing else '🌟 Premium Activated ✅'}</b>\n\n{user_link(name, uid)}\n<b>• Plan:</b> {plan} | ₹{price}\n<b>• Expiry:</b> {fmt_date(exp)}")
-        await callback.answer("Activated")
-        await safe_edit_message(callback.message, f"<b>✅ Activated Successfully</b>\n{user_link(name, uid)}")
+            await client.unban_chat_member(PREMIUM_GROUP_ID, uid)
+            await client.approve_chat_join_request(PREMIUM_GROUP_ID, uid)
+        except Exception as e:
+            logger.warning("Premium group activation for user %s: %s", uid, e)
+
+    await clear_proofs(client, await db.intents.find_one({"user_id": uid}), keep_id=callback.message.id)
+    await db.intents.delete_one({"user_id": uid})
+
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("✨ Premium Group", url=PREMIUM_PERMANENT_LINK)]]) if PREMIUM_PERMANENT_LINK else None
+    try:
+        await client.send_message(
+            uid,
+            f"<b>{'🌟 Premium Membership Renewed ✅' if existing else '🌟 Premium Membership Active ✅'}</b>\n\n"
+            f"<b>💰 Plan:</b> {plan} | ₹{price}\n<b>⌛ Expiry:</b> {fmt_date(exp)}",
+            reply_markup=markup,
+        )
     except Exception:
-        logger.exception("Premium activation failed")
-        await callback.answer("Activation failed. Check logs.", show_alert=True)
+        logger.exception("Failed notifying premium user %s about activation", uid)
+
+    await log_premium(
+        client,
+        f"<b>{'🌟 Premium Renewed ✅' if existing else '🌟 Premium Activated ✅'}</b>\n\n{user_line(uid, name)}\n"
+        f"<b>• Plan:</b> {plan} | ₹{price}\n<b>• Expiry:</b> {fmt_date(exp)}",
+    )
+    await callback.answer("Activated")
+    await edit_message(callback.message, f"<b>✅ Activated Successfully</b>\n{user_line(uid, name)}")
 
 @Client.on_callback_query(filters.regex(r"^min_rej_"))
+@admin_only
 async def reject_payment(client, callback):
-    if not premium_admin_callback(callback):
-        return await callback.answer("Unauthorized.", show_alert=True)
+    uid = int(callback.data.split("_")[-1])
+    await clear_proofs(client, await db.intents.find_one({"user_id": uid}), keep_id=callback.message.id)
+    await db.intents.delete_one({"user_id": uid})
+    await callback.answer("Rejected.")
     try:
-        uid = int(callback.data.split("_")[-1])
-        await aux_col("user_payment_intents").delete_one({"user_id": uid})
-        await aux_col("admin_approval_sessions").delete_one({"admin_id": OWNER_ID})
-        await callback.answer("Rejected.")
-        try:
-            await client.send_message(uid, "<b>⚠️ Payment Verification Failed.</b>\n\nPlease Pay and send a valid screenshot.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Try Again", callback_data="buy_premium_start2")]]), parse_mode=enums.ParseMode.HTML)
-        except Exception:
-            logger.exception("Failed notifying rejected premium payment for user %s", uid)
-        await safe_edit_message(callback.message, f"<b>❌ Status: REJECTED</b>\n\n{await get_user_display(client, uid)}")
+        await client.send_message(
+            uid,
+            "<b>⚠️ Payment Verification Failed.</b>\n\nPlease Pay and send a valid screenshot.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Try Again", callback_data="buy_premium_start2")]]),
+        )
     except Exception:
-        logger.exception("Premium rejection failed")
+        logger.exception("Failed notifying rejected premium payment for user %s", uid)
+    await edit_message(callback.message, f"<b>❌ Status: REJECTED</b>\n\n{await user_display(client, uid)}")
 
-@Client.on_message(filters.command("revoke") & filters.create(premium_admin_chat))
+@Client.on_message(filters.command("revoke") & admin_chat)
 async def revoke_premium(client, message):
     try:
-        if len(message.command) < 2:
-            return await message.reply_text("<b>⚠️ Usage: /revoke [user_id]</b>", parse_mode=enums.ParseMode.HTML)
         uid = int(message.command[1])
-        if PREMIUM_GROUP_ID and not await safe_kick(client, uid):
-            return await message.reply_text("<b>❌ Revocation halted because group removal failed.</b>", parse_mode=enums.ParseMode.HTML)
-        await premium_col().delete_one({"user_id": uid})
-        try:
-            await client.send_message(uid, "<b>❌ Your Premium Membership has been revoked by administration.</b>", parse_mode=enums.ParseMode.HTML)
-        except Exception:
-            logger.exception("Failed notifying revoked premium user %s", uid)
-        await safe_premium_log(client, f"<b>❌ Premium Revoked</b>\n\n{await get_user_display(client, uid)}")
-        await message.reply_text(f"<b>✅ Premium Revoked</b>\n{await get_user_display(client, uid)}", parse_mode=enums.ParseMode.HTML)
+    except (IndexError, ValueError):
+        return await message.reply_text("<b>⚠️ Usage: /revoke [user_id]</b>")
+
+    if not await remove_member(client, uid):
+        return await message.reply_text("<b>❌ Revocation halted because group removal failed.</b>")
+    await db.premium.delete_one({"user_id": uid})
+    try:
+        await client.send_message(uid, "<b>❌ Your Premium Membership has been revoked by administration.</b>")
     except Exception:
-        logger.exception("Premium /revoke failed")
-        await message.reply_text("<b>❌ Error processing revoke command.</b>", parse_mode=enums.ParseMode.HTML)
+        logger.exception("Failed notifying revoked premium user %s", uid)
 
-PREMIUMS_PAGE_SIZE = 15
+    display = await user_display(client, uid)
+    await log_premium(client, f"<b>❌ Premium Revoked</b>\n\n{display}")
+    await message.reply_text(f"<b>✅ Premium Revoked</b>\n{display}")
 
-async def build_premiums_page(page: int):
+async def build_premiums_page(page):
     skip = page * PREMIUMS_PAGE_SIZE
-    total = await premium_col().count_documents({"active": True})
+    total = await db.premium.count_documents({"active": True})
     if total == 0:
         return "<b>❌ No active premium users found.</b>", None
 
-    cursor = premium_col().find({"active": True}).skip(skip).limit(PREMIUMS_PAGE_SIZE)
     lines = ["<b>💎 Active Premium Members</b>", ""]
     count = skip
-    async for doc in cursor:
+    async for doc in db.premium.find({"active": True}).skip(skip).limit(PREMIUMS_PAGE_SIZE):
         count += 1
-        uid = doc.get("user_id")
-        lines += [f"<b>{count}.</b> {user_link(doc.get('username', 'User'), uid)}", f"<b>• Plan:</b> {doc.get('plan', 'N/A')}", f"<b>• Expires:</b> {fmt_date(doc.get('expires_at'))}", ""]
+        lines += [
+            f"<b>{count}.</b> {user_line(doc.get('user_id'), doc.get('username', 'User'))}",
+            f"<b>• Plan:</b> {doc.get('plan', 'N/A')}",
+            f"<b>• Expires:</b> {fmt_date(doc.get('expires_at'))}",
+            "",
+        ]
 
     total_pages = (total + PREMIUMS_PAGE_SIZE - 1) // PREMIUMS_PAGE_SIZE
     lines.append(f"<i>Page {page + 1}/{total_pages} • {total} total</i>")
@@ -494,181 +439,147 @@ async def build_premiums_page(page: int):
         nav.append(InlineKeyboardButton("◀ Prev", callback_data=f"premlist_{page - 1}"))
     if page + 1 < total_pages:
         nav.append(InlineKeyboardButton("Next ▶", callback_data=f"premlist_{page + 1}"))
-    markup = InlineKeyboardMarkup([nav]) if nav else None
+    return "\n".join(lines), InlineKeyboardMarkup([nav]) if nav else None
 
-    return "\n".join(lines), markup
-
-@Client.on_message(filters.command("premiums") & filters.create(premium_admin_chat))
+@Client.on_message(filters.command("premiums") & admin_chat)
 async def premiums_list(client, message):
-    try:
-        text, markup = await build_premiums_page(0)
-        await message.reply_text(text, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
-    except Exception:
-        logger.exception("Premium /premiums failed")
+    text, markup = await build_premiums_page(0)
+    await message.reply_text(text, reply_markup=markup)
 
 @Client.on_callback_query(filters.regex(r"^premlist_"))
+@admin_only
 async def premiums_list_page(client, callback):
-    if not premium_admin_callback(callback):
-        return await callback.answer("Unauthorized.", show_alert=True)
-    try:
-        page = int(callback.data.split("_")[-1])
-        text, markup = await build_premiums_page(page)
-        await callback.answer()
-        await safe_edit_message(callback.message, text, markup)
-    except Exception:
-        logger.exception("Premium /premiums page nav failed")
+    text, markup = await build_premiums_page(int(callback.data.split("_")[-1]))
+    await callback.answer()
+    await edit_message(callback.message, text, markup)
 
 @Client.on_message(filters.command("myplan") & filters.private)
 async def my_plan(client, message):
-    try:
-        uid = message.from_user.id
-        doc = await premium_col().find_one({"user_id": uid, "active": True})
-        if not doc or not await is_premium_user(client, uid):
-            return await message.reply_text("<b>❌ No active Premium subscription.</b>", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌟 Click Here To Buy Premium", callback_data="buy_premium_start")]]), parse_mode=enums.ParseMode.HTML)
-        exp = doc.get("expires_at")
-        rem = exp - now_utc() if isinstance(exp, datetime) else None
-        remaining = f"{rem.days} Days" if rem and rem.days > 0 else (f"{rem.seconds // 3600} Hours" if rem and rem.total_seconds() > 0 else "Expired")
-        await message.reply_text(f"<b>🌟 Premium Membership Active ✅</b>\n\n{user_link(message.from_user.first_name, uid)}\n<b>💰 Plan:</b> {doc.get('plan')} | ₹{doc.get('price')}\n<b>⌛ Expiry:</b> {fmt_date(exp)}\n<b>⏳ Remaining:</b> {remaining}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Now", callback_data="buy_premium_start")]]), parse_mode=enums.ParseMode.HTML)
-    except Exception:
-        logger.exception("Premium /myplan failed")
-
-@Client.on_message(filters.command("text") & filters.create(premium_admin_chat))
-async def send_text_to_user(client: Client, message):
-    if len(message.command) < 3:
-        return await message.reply_text("<b>⚠️ Usage: /text [user_id] [message]</b>", parse_mode=enums.ParseMode.HTML)
-    
-    try:
-        target_uid = int(message.command[1])
-        text_to_send = message.text.split(None, 2)[2]
-        
-        await client.send_message(
-            chat_id=target_uid,
-            text=f"<b>📩 Message from Administration:</b>\n\n{text_to_send}",
-            parse_mode=enums.ParseMode.HTML
+    user = message.from_user
+    doc = await db.premium.find_one({"user_id": user.id, "active": True, "expires_at": {"$gt": now_utc()}})
+    if not doc:
+        return await message.reply_text(
+            "<b>❌ No active Premium subscription.</b>",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌟 Click Here To Buy Premium", callback_data="buy_premium_start")]]),
         )
-        await message.reply_text(f"<b>✅ Message sent to <code>{target_uid}</code>!</b>", parse_mode=enums.ParseMode.HTML)
+    exp = doc["expires_at"]
+    rem = exp - now_utc()
+    remaining = f"{rem.days} Days" if rem.days > 0 else f"{rem.seconds // 3600} Hours"
+    await message.reply_text(
+        f"<b>🌟 Premium Membership Active ✅</b>\n\n{user_line(user.id, user.first_name)}\n"
+        f"<b>💰 Plan:</b> {doc.get('plan')} | ₹{doc.get('price')}\n"
+        f"<b>⌛ Expiry:</b> {fmt_date(exp)}\n<b>⏳ Remaining:</b> {remaining}",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Now", callback_data="buy_premium_start")]]),
+    )
+
+@Client.on_message(filters.command("text") & admin_chat)
+async def send_text_to_user(client, message):
+    parts = message.text.split(None, 2)
+    if len(parts) < 3:
+        return await message.reply_text("<b>⚠️ Usage: /text [user_id] [message]</b>")
+
+    try:
+        target = int(parts[1])
+        await client.send_message(target, f"<b>📩 Message from Administration:</b>\n\n{parts[2]}")
+        await message.reply_text(f"<b>✅ Message sent to <code>{target}</code>!</b>")
     except Exception as e:
-        await message.reply_text(f"<b>❌ Failed: {e}</b>", parse_mode=enums.ParseMode.HTML)
+        await message.reply_text(f"<b>❌ Failed: {escape(str(e))}</b>")
 
 @Client.on_chat_join_request()
 async def premium_join_request(client, request: ChatJoinRequest):
-    if not PREMIUM_GROUP_ID:
+    if request.chat.id != PREMIUM_GROUP_ID:
         return
     try:
-        if request.chat.id != int(PREMIUM_GROUP_ID):
-            return
-        if await is_premium_user(client, request.from_user.id):
+        if await is_premium_user(request.from_user.id):
             await client.approve_chat_join_request(request.chat.id, request.from_user.id)
     except Exception:
         logger.exception("Failed processing premium join request for %s", request.from_user.id)
 
-
 @Client.on_chat_member_updated()
 async def premium_member_update(client, update: ChatMemberUpdated):
-    if not PREMIUM_GROUP_ID:
+    if update.chat.id != PREMIUM_GROUP_ID:
         return
+
+    member = update.new_chat_member.user if update.new_chat_member else None
+    if not member or member.is_bot:
+        return
+
+    old_status = update.old_chat_member.status if update.old_chat_member else None
+    if update.new_chat_member.status != enums.ChatMemberStatus.MEMBER or old_status == enums.ChatMemberStatus.MEMBER:
+        return
+
     try:
-        if update.chat.id != int(PREMIUM_GROUP_ID):
-            return
-
-        new_member = update.new_chat_member.user if update.new_chat_member else None
-        if not new_member or new_member.is_bot:
-            return
-
-        new_status = update.new_chat_member.status if update.new_chat_member else None
-        old_status = update.old_chat_member.status if update.old_chat_member else None
-
-        if new_status == enums.ChatMemberStatus.MEMBER and old_status != enums.ChatMemberStatus.MEMBER:
-            doc = await premium_col().find_one({"user_id": new_member.id, "active": True})
-
-            if doc:
-                exp = doc.get("expires_at")
-                welcome_text = (
-                    f"<b>🎉 Welcome to Premium Group!</b>\n\n"
-                    f"{user_link(new_member.first_name, new_member.id)}\n"
-                    f"<b>⌛ Expires On:</b> {fmt_date(exp)}"
-                )
-
-                try:
-                    await asyncio.sleep(2)
-                    sent_msg = await client.send_message(
-                        update.chat.id,
-                        welcome_text,
-                        parse_mode=enums.ParseMode.HTML
-                    )
-                    await asyncio.sleep(300)
-                    await sent_msg.delete()
-
-                except Exception:
-                    logger.exception("Premium welcome message failed for %s", new_member.id)
-
-            elif new_member.id != OWNER_ID:
-                await safe_kick(client, new_member.id)
-
+        doc = await db.premium.find_one({"user_id": member.id, "active": True})
+        if doc:
+            await asyncio.sleep(2)
+            sent = await client.send_message(
+                update.chat.id,
+                f"<b>🎉 Welcome to Premium Group!</b>\n\n{user_link(member.id, member.first_name)}\n"
+                f"<b>⌛ Expires On:</b> {fmt_date(doc.get('expires_at'))}",
+            )
+            asyncio.create_task(delete_later(sent, 300))
+        elif member.id != OWNER:
+            await remove_member(client, member.id)
     except Exception:
         logger.exception("Premium member update processing failed")
+
+async def expire_user(client, doc):
+    uid = doc["user_id"]
+    if not await remove_member(client, uid):
+        return
+    await db.premium.delete_one({"user_id": uid})
+    try:
+        await client.send_message(
+            uid,
+            "<b>⚠️ Premium Membership Expired.</b>\n\nRenew your plan to restore access.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Plan", callback_data="buy_premium_start")]]),
+        )
+    except Exception:
+        logger.exception("Failed notifying expired premium user %s", uid)
+
+    await log_premium(
+        client,
+        f"<b>❌ Premium Membership Expired & Ejected</b>\n\n{await user_display(client, uid)}\n"
+        f"<b>• Plan:</b> {doc.get('plan', 'N/A')}\n<b>• Expired On:</b> {fmt_date(doc.get('expires_at'))}",
+    )
+
+async def remind_user(client, doc):
+    uid = doc["user_id"]
+    try:
+        await client.send_message(
+            uid,
+            "<b>⚠️ Your Premium Membership expires in 1 day.</b>\n\nRenew now to keep access.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Now", callback_data="buy_premium_start")]]),
+        )
+        await db.premium.update_one({"user_id": uid}, {"$set": {"reminders.1_day": True}})
+    except Exception:
+        logger.exception("Failed sending premium expiry reminder to %s", uid)
 
 async def premium_expiry_loop(client):
     await asyncio.sleep(10)
     while True:
         try:
             now = now_utc()
-            col = premium_col()
-            intent_cutoff = now - timedelta(days=1)
-            result = await aux_col("user_payment_intents").delete_many({"timestamp": {"$lt": intent_cutoff}})
-            
+            result = await db.intents.delete_many({"timestamp": {"$lt": now - INTENT_TTL}})
             if result.deleted_count:
                 logger.info("Removed %s expired payment intents", result.deleted_count)
-                
-            async for doc in col.find({"active": True}):
-                uid = doc.get("user_id")
+
+            async for doc in db.premium.find({"active": True}):
                 exp = doc.get("expires_at")
-                plan_name = doc.get("plan", "N/A")
-                
-                if not uid or not isinstance(exp, datetime):
+                if not doc.get("user_id") or not isinstance(exp, datetime):
                     continue
-                    
                 if now >= exp:
-                    if PREMIUM_GROUP_ID and not await safe_kick(client, uid):
-                        continue
-                        
-                    await col.delete_one({"user_id": uid})
-                    
-                    try:
-                        await client.send_message(
-                            uid, 
-                            "<b>⚠️ Premium Membership Expired.</b>\n\nRenew your plan to restore access.", 
-                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Plan", callback_data="buy_premium_start")]]),
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                    except Exception:
-                        logger.exception("Failed notifying expired premium user %s", uid)
-                        
-                    await safe_premium_log(
-                        client, 
-                        f"<b>❌ Premium Membership Expired & Ejected</b>\n\n"
-                        f"{await get_user_display(client, uid)}\n"
-                        f"<b>• Plan:</b> {plan_name}\n"
-                        f"<b>• Expired On:</b> {fmt_date(exp)}"
-                    )
-                    
-                elif not doc.get("reminders", {}).get("1_day") and timedelta(0) < exp - now <= timedelta(days=1):
-                    try:
-                        await client.send_message(
-                            uid, 
-                            "<b>⚠️ Your Premium Membership expires in 1 day.</b>\n\nRenew now to keep access.", 
-                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Now", callback_data="buy_premium_start")]]), 
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                        await col.update_one({"user_id": uid}, {"$set": {"reminders.1_day": True}})
-                    except Exception:
-                        logger.exception("Failed sending premium expiry reminder to %s", uid)
-                        
+                    await expire_user(client, doc)
+                elif not doc.get("reminders", {}).get("1_day") and exp - now <= timedelta(days=1):
+                    await remind_user(client, doc)
         except Exception:
             logger.exception("Premium expiry loop error")
-            
+
         await asyncio.sleep(3600)
 
+background_tasks = set()
 
 async def start_premium_tasks(client):
-    asyncio.create_task(premium_expiry_loop(client))
+    task = asyncio.create_task(premium_expiry_loop(client))
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
