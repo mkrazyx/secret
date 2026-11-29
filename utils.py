@@ -27,6 +27,7 @@ class Database:
         self.col = self.db.users
         self.grp = self.db.groups
         self.cache = self.db.bot_cache
+        self.deletes = self.db.auto_deletes
 
     def new_user(self, id, name):
         return {
@@ -192,6 +193,31 @@ class temp(object):
     DEL = 0
     GROUP_ACCESS = {}
     SETTINGS = {}
+
+FILE_DELETE_MINUTES = 10
+
+async def schedule_delete(chat_id, message_id):
+    try:
+        await db.deletes.insert_one({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "delete_at": datetime.utcnow() + timedelta(minutes=FILE_DELETE_MINUTES),
+        })
+    except Exception:
+        logger.exception("Could not schedule the file delete")
+
+async def auto_delete_loop(client):
+    while True:
+        try:
+            async for item in db.deletes.find({"delete_at": {"$lte": datetime.utcnow()}}):
+                try:
+                    await client.delete_messages(item["chat_id"], item["message_id"])
+                except Exception as e:
+                    logger.warning("Auto delete in %s failed: %s", item["chat_id"], e)
+                await db.deletes.delete_one({"_id": item["_id"]})
+        except Exception:
+            logger.exception("Auto delete loop error")
+        await asyncio.sleep(30)
 
 async def delete_later(message, seconds=600):
     await asyncio.sleep(seconds)
