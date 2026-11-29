@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from info import *
 from plugins.index import PAGE_SIZE, get_file_details, get_search_results
-from utils import db, delete_later, get_settings, get_size, is_group_connected, is_premium_user, is_subscribed, search_gagala, temp
+from utils import db, delete_later, get_settings, get_size, is_group_connected, is_premium_user, is_subscribed, schedule_delete, search_gagala, temp
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
@@ -44,6 +44,8 @@ def remove_words(text):
 
 def is_spam(uid, cooldown=2):
     now = _time.monotonic()
+    if len(USER_COOLDOWN) > 5000:
+        USER_COOLDOWN.clear()
     last = USER_COOLDOWN.get(uid, 0)
     if now - last < cooldown:
         return True
@@ -135,7 +137,7 @@ async def next_page(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return
+        return await query.answer("⏳ Please wait a moment")
 
     async with GLOBAL_SEM:
         try:
@@ -178,7 +180,7 @@ async def advantage_spoll_choker(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return
+        return await query.answer("⏳ Please wait a moment")
 
     async with GLOBAL_SEM:
         try:
@@ -341,14 +343,16 @@ async def send_file_to_user(client, user_id, file_id):
     if not files:
         return False
 
-    await client.send_cached_media(
+    sent = await client.send_cached_media(
         chat_id=user_id,
         file_id=file_id,
         caption=CAPTION.format(file_name=escape(file_title(files[0]))),
+        protect_content=PROTECT_CONTENT,
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton('🔆彡⟨ HEROFLiX ⟩彡🔆', url=f'https://telegram.me/{CHNL_LNK}')]
         ]),
     )
+    await schedule_delete(user_id, sent.id)
     return True
 
 @Client.on_message(filters.command("start") & filters.incoming)
