@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 from functools import wraps
 from html import escape
@@ -23,6 +24,8 @@ PREMIUMS_PAGE_SIZE = 15
 INTENT_TTL = timedelta(days=1)
 DOUBLE_APPROVE_WINDOW = timedelta(minutes=10)
 PROOF_LOCKS = {}
+WARM_INTERVAL = 600
+last_warm = None
 
 def plan_lines():
     return "\n".join(
@@ -90,6 +93,22 @@ async def warm_peer(client, chat_id):
         await client.get_chat(chat_id)
     except Exception:
         pass
+
+async def warm_members(client, force=False):
+    """Reload the premium group's members so their names are clickable and they can be removed.
+
+    The session is lost on every redeploy, and Telegram only links or acts on users the bot currently knows.
+    """
+    global last_warm
+    if not PREMIUM_GROUP_ID or (not force and last_warm is not None and time.monotonic() - last_warm < WARM_INTERVAL):
+        return
+    last_warm = time.monotonic()
+    try:
+        await warm_peer(client, PREMIUM_GROUP_ID)
+        async for _ in client.get_chat_members(PREMIUM_GROUP_ID):
+            pass
+    except Exception:
+        logger.warning("Could not load the premium group members")
 
 async def get_name(client, uid):
     try:
@@ -443,12 +462,14 @@ async def build_premiums_page(page):
 
 @Client.on_message(filters.command("premiums") & admin_chat)
 async def premiums_list(client, message):
+    await warm_members(client)
     text, markup = await build_premiums_page(0)
     await message.reply_text(text, reply_markup=markup)
 
 @Client.on_callback_query(filters.regex(r"^premlist_"))
 @admin_only
 async def premiums_list_page(client, callback):
+    await warm_members(client)
     text, markup = await build_premiums_page(int(callback.data.split("_")[-1]))
     await callback.answer()
     await edit_message(callback.message, text, markup)
@@ -559,6 +580,7 @@ async def premium_expiry_loop(client):
     await asyncio.sleep(10)
     while True:
         try:
+            await warm_members(client, force=True)
             now = now_utc()
             result = await db.intents.delete_many({"timestamp": {"$lt": now - INTENT_TTL}})
             if result.deleted_count:
