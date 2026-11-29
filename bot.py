@@ -10,7 +10,7 @@ from pyrogram.raw.all import layer
 from info import *
 from plugins.index import check_pending_index_on_startup
 from plugins.premium import start_premium_tasks
-from utils import close_http_session, db, delete_later, temp
+from utils import auto_delete_loop, close_http_session, db, delete_later, temp
 
 # Pyrogram's default limit rejects newer channel ids such as PREMIUM_LOG and PREMIUM_GROUP_ID with "Peer id invalid".
 pyrogram.utils.MIN_CHANNEL_ID = -1007852516352
@@ -67,6 +67,7 @@ class Bot(Client):
         await web.TCPSite(runner, "0.0.0.0", PORT).start()
         await check_pending_index_on_startup(self)
         await start_premium_tasks(self)
+        self.auto_delete_task = asyncio.create_task(auto_delete_loop(self))
 
     async def stop(self, *args):
         await close_http_session()
