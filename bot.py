@@ -8,7 +8,7 @@ from pyrogram.raw.all import layer
 
 from info import *
 from plugins.index import check_pending_index_on_startup
-from utils import auto_delete_loop, close_http_session, db, delete_later, temp
+from utils import close_http_session, db, delete_later, temp
 
 console = logging.StreamHandler(sys.stdout)
 console.setLevel(logging.INFO)
@@ -60,7 +60,6 @@ class Bot(Client):
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", PORT).start()
         await check_pending_index_on_startup(self)
-        self.auto_delete_task = asyncio.create_task(auto_delete_loop(self))
 
     async def stop(self, *args):
         await close_http_session()
