@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from info import *
 from plugins.index import PAGE_SIZE, get_file_details, get_search_results
-from utils import db, delete_later, get_settings, get_size, is_group_connected, is_premium_user, is_subscribed, schedule_delete, search_gagala, temp
+from utils import db, delete_later, get_settings, get_size, is_group_connected, is_premium_user, is_subscribed, search_gagala, temp
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
@@ -343,7 +343,7 @@ async def send_file_to_user(client, user_id, file_id):
     if not files:
         return False
 
-    sent = await client.send_cached_media(
+    await client.send_cached_media(
         chat_id=user_id,
         file_id=file_id,
         caption=CAPTION.format(file_name=escape(file_title(files[0]))),
@@ -352,7 +352,6 @@ async def send_file_to_user(client, user_id, file_id):
             [InlineKeyboardButton('🔆彡⟨ HEROFLiX ⟩彡🔆', url=f'https://telegram.me/{CHNL_LNK}')]
         ]),
     )
-    await schedule_delete(user_id, sent.id)
     return True
 
 @Client.on_message(filters.command("start") & filters.incoming)
