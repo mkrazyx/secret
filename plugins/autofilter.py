@@ -464,24 +464,8 @@ async def start(client, message):
 
     start_buttons = [
         [
-            InlineKeyboardButton(
-                "🌟 Paid (No Ads)",
-                url=PREMIUM_LINK
-            ),
-            InlineKeyboardButton(
-                "🍿 Free (With Ads)",
-                url=FREE_LINK
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "👤 Admin",
-                url=f"https://telegram.me/{SUPPORT_CHAT}"
-            ),
-            InlineKeyboardButton(
-                "⚜ Updates",
-                url=FORCE
-            )
+            InlineKeyboardButton("❓How To Use Me", url=f"https://telegram.me/{TUTORIAL}"),
+            InlineKeyboardButton("⚜ Updates", url=f"https://telegram.me/{CHNL_LNK}")
         ]
     ]
 
@@ -545,11 +529,7 @@ async def start(client, message):
 
         if result is None:
             return await message.reply(
-                "<b>❌ Link generation failed. Please try again later.\n\n"
-                "🌟 Buy Premium for ad-free, uninterrupted service!</b>",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💎 Click Here To Buy Premium", url=PREMIUM_LINK)]
-                ]),
+                "<b>❌ Link generation failed. Please try again later.</b>"
             )
 
         if result is False:

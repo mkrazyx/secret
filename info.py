@@ -45,10 +45,6 @@ TUTORIAL = environ.get('TUTORIAL', 'MiaFlix/15')
 LOG_CHANNEL = int(environ.get('LOG_CHANNEL', '-1001652564383'))
 SUPPORT_CHAT = environ.get('SUPPORT_CHAT', 'apnaflixbot')
 
-# /start buttons
-PREMIUM_LINK = environ.get('PREMIUM_LINK', 'https://telegram.me/APNAFeedBot')
-FREE_LINK = environ.get('FREE_LINK', 'https://t.me/miaflix')
-
 START_TXT = """<b>🌀 Unlimited Movies, Series, Anime
 🔆 New Releases Upload Same Day
 ♻️ 24x7 Service 📆 Daily Updates</b>"""
