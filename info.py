@@ -15,7 +15,7 @@ API_ID = int(environ.get('API_ID', '1736204'))
 API_HASH = environ.get('API_HASH', '890d40e0f91a4de32dec2965444b2cbe')
 BOT_TOKEN = environ.get('BOT_TOKEN', '')
 
-DATABASE_URI = environ.get('DATABASE_URI', "mongodb+srv://nora:nora@nora.g32ayec.mongodb.net/?retryWrites=true&w=majority&appName=nora")
+DATABASE_URI = environ.get('DATABASE_URI', "")
 DATABASE_NAME = environ.get('DATABASE_NAME', "nora")
 COLLECTION_NAME = environ.get('COLLECTION_NAME', 'nora')
 
@@ -36,8 +36,8 @@ AUTH_CHANNEL = int(auth_channel) if auth_channel and id_pattern.search(auth_chan
 # Falls back to nora's old SHORTLINK_* / SECOND_SHORTLINK_* env names if those are still set on the server.
 SHORT1_URL = environ.get('SHORT1_URL', environ.get('SHORTLINK_URL', 'nowshort.com'))
 SHORT1_API = environ.get('SHORT1_API', environ.get('SHORTLINK_API', 'c576b9cdd34ceb572a8df1f57eabf7c11efbda3a'))
-SHORT2_URL = environ.get('SHORT2_URL', environ.get('SECOND_SHORTLINK_URL', 'nowshort.com'))
-SHORT2_API = environ.get('SHORT2_API', environ.get('SECOND_SHORTLINK_API', 'c576b9cdd34ceb572a8df1f57eabf7c11efbda3a'))
+SHORT2_URL = environ.get('SHORT2_URL', environ.get('SECOND_SHORTLINK_URL', 'liteshort.com'))
+SHORT2_API = environ.get('SHORT2_API', environ.get('SECOND_SHORTLINK_API', 'c1fe3f6f0f623d4a96eb3c82d978fcd629d40f89'))
 IS_SHORTLINK = is_enabled(environ.get("IS_SHORTLINK", "True"), True)
 PORT = environ.get("PORT", "8080")
 CHNL_LNK = environ.get('CHNL_LNK', 'MiaFlix')
