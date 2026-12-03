@@ -13,7 +13,7 @@ from pyrogram.file_id import FileId
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from umongo import Document, Instance, fields
 from info import *
-from utils import connected_group, extract_v2, field, temp
+from utils import connected_group, extract_v2, field, fix_episodes, temp
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -32,14 +32,8 @@ def normalize(text: str) -> list:
     text = re.sub(r"\s+", " ", text).strip()
     return text.split()
 
-def normalize_basic_episode(text: str) -> str:
-    text = text.casefold()
-    text = re.sub(r'\bs(\d{2})\s*e(\d{2})\b', r's\1e\2', text)
-    text = re.sub(r'\bs(\d{2})\s*ep\s*(\d{2})\b', r's\1e\2', text)
-    return text
-
 def index_name(text) -> str:
-    return " ".join(normalize(normalize_basic_episode(str(text or ""))))
+    return fix_episodes(" ".join(normalize(str(text or ""))))
 
 @instance.register
 class Media(Document):
