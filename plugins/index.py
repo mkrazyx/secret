@@ -13,7 +13,7 @@ from pyrogram.file_id import FileId
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from umongo import Document, Instance, fields
 from info import *
-from utils import connected_group, extract_v2, field, pretty_name, temp
+from utils import connected_group, extract_v2, field, fix_episodes, pretty_name, temp
 
 PAGE_SIZE = 10
 
@@ -29,20 +29,14 @@ def normalize(text: str) -> list:
     text = re.sub(r"\s+", " ", text).strip()
     return text.split()
 
-def normalize_basic_episode(text: str) -> str:
-    text = text.casefold()
-    text = re.sub(r'\bs(\d{2})\s*e(\d{2})\b', r's\1e\2', text)
-    text = re.sub(r'\bs(\d{2})\s*ep\s*(\d{2})\b', r's\1e\2', text)
-    return text
-
 LANG_CODES = {
     "eng": "english", "hin": "hindi", "tam": "tamil", "tel": "telugu",
     "kan": "kannada", "mal": "malayalam", "kor": "korean",
 }
 
 async def normalize_for_search(text: str) -> str:
-    text = normalize_basic_episode(str(text or ""))
-    return " ".join(LANG_CODES.get(word, word) for word in normalize(text))
+    cleaned = fix_episodes(" ".join(normalize(str(text or ""))))
+    return " ".join(LANG_CODES.get(word, word) for word in cleaned.split())
 
 async def index_name(text: str) -> str:
     return pretty_name(await normalize_for_search(text))
