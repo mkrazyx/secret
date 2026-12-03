@@ -338,38 +338,25 @@ def user_link(user_id, name):
 def field(label, value):
     return f"<b>{label}:</b> <code>{escape(str(value))}</code>"
 
+_SEASON_EPISODE_RE = re.compile(
+    r"\b(?:season\s*|s)(\d{1,2})\s*(?:episode|ep|e)\s*(\d{1,3})\b", re.I
+)
+_SEASON_ONLY_RE = re.compile(r"\b(?:season\s*|s)(\d{1,2})\b", re.I)
+_EPISODE_ONLY_RE = re.compile(r"\b(?:(?:episode|ep)\s*|e)(\d{1,3})\b", re.I)
+
+def fix_episodes(text):
+    text = _SEASON_EPISODE_RE.sub(lambda m: f"s{int(m[1]):02d}e{int(m[2]):02d}", text)
+    text = _SEASON_ONLY_RE.sub(lambda m: f"s{int(m[1]):02d}", text)
+    text = _EPISODE_ONLY_RE.sub(lambda m: f"e{int(m[1]):02d}", text)
+    return re.sub(r"\s+", " ", text).strip()
+
 async def extract_v2(text):
     text = text.lower()
-
     text = regex.sub(r'\p{So}', '', text)
     text = re.sub(r"[@!$_\-.+:*#⁓(),/?]", " ", text)
+    text = fix_episodes(text)
 
-    text = re.sub(r'\bseason\s*(\d{1,2})\b', lambda m: f's{m.group(1).zfill(2)}', text)
-    text = re.sub(r'\bepisode\s*(\d{1,2})\b', lambda m: f'e{m.group(1).zfill(2)}', text)
-
-    text = re.sub(r'\bs(\d)\b', r's0\1', text)
-    text = re.sub(r'\be(\d)\b', r'e0\1', text)
-    text = re.sub(r'\bep\s*(\d{1,2})\b', lambda m: f"e{m.group(1).zfill(2)}", text)
-
-    text = re.sub(
-        r'season\s*(\d{1,2})\s*(?:episode|ep)\s*(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-    text = re.sub(
-        r's(\d{1,2})\s*(?:episode|ep)\s*(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-    text = re.sub(
-        r's(\d{1,2})\s*e(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-
-    text = re.sub(r'\s+', ' ', text).strip()
-
-    if re.search(r'\be\d{2}\b', text) and not re.search(r'\bs\d{2}\b', text):
-        text = re.sub(r'\be(\d{2})\b', r's01e\1', text)
+    if re.search(r'\be\d{2,3}\b', text) and not re.search(r'\bs\d{2}', text):
+        text = re.sub(r'\be(\d{2,3})\b', r's01e\1', text)
 
     return text
