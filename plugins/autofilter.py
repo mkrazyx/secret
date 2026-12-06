@@ -119,14 +119,10 @@ def build_results_caption(chat_id, search, files):
     return cap
 
 async def store_file_links(chat_id, files):
-    await asyncio.gather(*(
-        db.set_cache(
-            f"file:{chat_id}:{file.file_id}",
-            {"chat_id": chat_id},
-            ttl=660,
-        )
-        for file in files
-    ))
+    await db.set_cache_many(
+        [(f"file:{chat_id}:{file.file_id}", {"chat_id": chat_id}) for file in files],
+        ttl=660,
+    )
 
 async def store_pagination(key, search):
     await db.set_cache(

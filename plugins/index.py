@@ -3,7 +3,7 @@ import base64
 import logging
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 from html import escape
 from struct import pack
 from marshmallow.exceptions import ValidationError
@@ -23,7 +23,10 @@ PAGE_SIZE = 10
 # between pages) does not have to scan the whole database again.
 SEARCH_CACHE = OrderedDict()
 SEARCH_CACHE_TTL = 120
-SEARCH_CACHE_MAX = 300
+SEARCH_CACHE_MAX = 200
+
+# Only these 3 things are needed to show a result, so keep just them (tiny memory use).
+Hit = namedtuple("Hit", "file_id file_name file_size")
 
 def clear_search_cache():
     SEARCH_CACHE.clear()
@@ -122,6 +125,7 @@ async def get_search_results(query, offset=0):
         return list(files), next_offset, total
 
     files, next_offset, total = await _search_db(query, offset)
+    files = [Hit(f.file_id, f.file_name, f.file_size) for f in files]
     if files:
         SEARCH_CACHE[key] = (now, (list(files), next_offset, total))
         SEARCH_CACHE.move_to_end(key)

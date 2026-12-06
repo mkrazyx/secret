@@ -8,6 +8,7 @@ from html import escape
 
 import aiohttp
 import motor.motor_asyncio
+from pymongo import UpdateOne
 import regex
 from bs4 import BeautifulSoup
 from pyrogram import enums, filters
@@ -132,6 +133,19 @@ class Database:
                 }
             },
             upsert=True,
+        )
+
+    async def set_cache_many(self, items, ttl=600):
+        """Save many (key, data) pairs in ONE database call."""
+        if not items:
+            return
+        expires = datetime.utcnow() + timedelta(seconds=ttl)
+        await self.cache.bulk_write(
+            [
+                UpdateOne({"_id": key}, {"$set": {"data": data, "expires_at": expires}}, upsert=True)
+                for key, data in items
+            ],
+            ordered=False,
         )
 
     async def get_cache(self, key):
