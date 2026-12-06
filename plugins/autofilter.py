@@ -2,7 +2,6 @@ import asyncio
 import logging
 import math
 import re
-import secrets
 import time as _time
 from html import escape
 
@@ -157,7 +156,7 @@ async def next_page(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return await query.answer("⏳ Please wait a moment")
+        return
 
     async with GLOBAL_SEM:
         try:
@@ -210,7 +209,7 @@ async def advantage_spoll_choker(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return await query.answer("⏳ Please wait a moment")
+        return
 
     async with GLOBAL_SEM:
         try:
@@ -406,13 +405,10 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     file = files[0]
     title = file_title(file)
 
-    token = secrets.token_hex(8)
-    await db.set_cache(f"short:{token}", {"file_id": file_id, "user_id": user_id}, ttl=3600)
-
     try:
         short_url = await get_shortlink(
             chat_id,
-            f"https://telegram.me/{temp.U_NAME}?start=short_{token}",
+            f"https://telegram.me/{temp.U_NAME}?start=short_{chat_id}_{file_id}",
             client=client,
         )
     except Exception:
@@ -529,22 +525,8 @@ async def start(client, message):
             parse_mode=enums.ParseMode.HTML,
         )
 
-    if data.startswith("short_"):
-        token_data = await db.get_cache(f"short:{data[6:]}")
-        if not token_data:
-            return await message.reply_text(
-                "<b>⌛ Link Expired, Search Again in Group!</b>"
-            )
-        if token_data.get("user_id") != message.from_user.id:
-            return await message.reply_text(
-                "<b>🔒 This link was made for another user. Please search again in the group.</b>"
-            )
-        if not await send_file_to_user(client, message.from_user.id, token_data["file_id"]):
-            await message.reply("<b>❌ No such file exists</b>")
-        return
-
     parts = data.split("_", 2)
-    if len(parts) != 3 or parts[0] != "files":
+    if len(parts) != 3 or parts[0] not in {"files", "short"}:
         return
     pre, payload_chat_id, file_id = parts
 
@@ -554,6 +536,11 @@ async def start(client, message):
         return await message.reply_text(
             "<b>⌛ Link Expired, Search Again in Group!</b>"
         )
+
+    if pre == "short":
+        if not await send_file_to_user(client, message.from_user.id, file_id):
+            await message.reply("<b>❌ No such file exists</b>")
+        return
 
     settings = await get_settings(chat_id)
 
