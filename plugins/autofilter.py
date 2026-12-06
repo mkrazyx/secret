@@ -5,7 +5,7 @@ import re
 import time as _time
 from html import escape
 from pyrogram import Client, enums, filters
-from pyrogram.errors import MessageNotModified
+from pyrogram.errors import FloodWait, MessageNotModified
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database.ia_filterdb import Media, get_bad_files, get_file_details, get_search_results
 from database.users_chats_db import db
@@ -131,11 +131,7 @@ async def store_pagination(key, chat_id, search, user_id):
     )
 
 async def handle_auto_delete(message_obj):
-    try:
-        await asyncio.sleep(600)
-        await message_obj.delete()
-    except Exception:
-        pass
+    await delete_later(message_obj, 600)
 
 @Client.on_message(
     filters.group
@@ -344,8 +340,8 @@ async def auto_filter(client, msg, spoll=False):
                 NO_RESULTS,
                 disable_web_page_preview=True
             )
-            await asyncio.sleep(60)
-            await k.delete()
+            asyncio.create_task(delete_later(k, 60))
+            asyncio.create_task(delete_later(message))
             return
 
         files, offset, total_results = await get_search_results(
@@ -368,6 +364,7 @@ async def auto_filter(client, msg, spoll=False):
             settings = await get_settings(message.chat.id)
             if settings.get("spell_check", False):
                 return await advantage_spell_chok(client, msg)
+            asyncio.create_task(delete_later(message))
             return
     else:
         message = msg.message.reply_to_message
@@ -408,8 +405,9 @@ async def advantage_spell_chok(client, msg):
 
     if not g_s:
         k = await msg.reply(NO_RESULTS, disable_web_page_preview=True)
-        await asyncio.sleep(60)
-        return await k.delete()
+        asyncio.create_task(delete_later(k, 60))
+        asyncio.create_task(delete_later(msg))
+        return
 
     gs = list(filter(re.compile(r".*(imdb|wikipedia).*", re.IGNORECASE).search, g_s))
     gs_parsed = list(dict.fromkeys(filter(None, [re.sub(r'\b(imdb|wikipedia|reviews|full|all|episode(s)?|film|movie|tv\s*series|television\s*series|web\s*series|tv\s*show|show|series)\b|[\(\)\-]', ' ', i, flags=re.IGNORECASE).strip() for i in gs])))
@@ -423,13 +421,15 @@ async def advantage_spell_chok(client, msg):
     movielist = list(dict.fromkeys(filter(None, [re.sub(r'(\-|\(|\)|_)', '', i, flags=re.IGNORECASE).strip() for i in gs_parsed])))
     if not movielist:
         k = await msg.reply(NO_RESULTS, disable_web_page_preview=True)
-        await asyncio.sleep(60)
-        return await k.delete()
+        asyncio.create_task(delete_later(k, 60))
+        asyncio.create_task(delete_later(msg))
+        return
 
     SPELL_CHECK[msg.id] = movielist
     btn = [[InlineKeyboardButton(text=movie, callback_data=f"spolling#{reqstr1}#{msg.id}#{idx}")] for idx, movie in enumerate(movielist)]
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{reqstr1}#{msg.id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
+    asyncio.create_task(delete_later(msg))
     await asyncio.sleep(60)
     await k.delete()
     SPELL_CHECK.pop(msg.id, None)
@@ -493,8 +493,14 @@ async def delete_later(message, seconds=600):
     await asyncio.sleep(seconds)
     try:
         await message.delete()
-    except Exception:
-        pass
+    except FloodWait as e:
+        await asyncio.sleep(e.value + 1)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error("Auto-delete failed in chat %s: %s", getattr(getattr(message, "chat", None), "id", "?"), e)
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
