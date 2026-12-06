@@ -15,6 +15,11 @@ from utils import db, delete_later, get_settings, get_size, is_group_connected, 
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
+
+# Look-alike link words: the first is used on the group result list,
+# the second on the link hidden behind the ad. Do not change them casually.
+LINK_FILES = "qlIpa"
+LINK_SHORT = "qIlpa"
 SPELL_CHECK = {}
 GLOBAL_SEM = asyncio.Semaphore(12)
 USER_COOLDOWN = {}
@@ -90,7 +95,7 @@ def build_results_caption(search, files):
     for file in files:
         cap += (
             f"🍿 <a href=\"https://telegram.me/{temp.U_NAME}"
-            f"?start=files_{file.file_id}\">"
+            f"?start={LINK_FILES}_{file.file_id}\">"
             f"[{get_size(file.file_size)}] {escape(file_title(file))}</a>\n\n"
         )
 
@@ -410,7 +415,7 @@ async def start(client, message):
     pre, _, file_id = data.partition("_")
     if not file_id:
         pre, file_id = "file", data
-    if pre not in {"file", "files"}:
+    if pre not in {"file", LINK_FILES}:
         return
 
     if not await is_premium_user(user.id):
