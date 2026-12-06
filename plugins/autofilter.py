@@ -296,8 +296,8 @@ async def auto_filter(client, msg, spoll=False):
                 NO_RESULTS,
                 disable_web_page_preview=True
             )
-            await asyncio.sleep(60)
-            await k.delete()
+            asyncio.create_task(delete_later(k, 60))
+            asyncio.create_task(delete_later(message))
             return
 
         files, _, total_results = await get_search_results(search, offset=0)
@@ -305,6 +305,7 @@ async def auto_filter(client, msg, spoll=False):
             settings = await get_settings(message.chat.id)
             if settings.get("spell_check", False):
                 return await advantage_spell_chok(client, msg)
+            asyncio.create_task(delete_later(message))
             return
     else:
         message = msg.message.reply_to_message
@@ -360,13 +361,15 @@ async def advantage_spell_chok(client, msg):
 
     if not movielist:
         k = await msg.reply(NO_RESULTS, disable_web_page_preview=True)
-        await asyncio.sleep(60)
-        return await k.delete()
+        asyncio.create_task(delete_later(k, 60))
+        asyncio.create_task(delete_later(msg))
+        return
 
     SPELL_CHECK[msg.id] = movielist
     btn = [[InlineKeyboardButton(text=movie, callback_data=f"spolling#{user_id}#{idx}")] for idx, movie in enumerate(movielist)]
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{user_id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
+    asyncio.create_task(delete_later(msg))
     await asyncio.sleep(60)
     await k.delete()
     SPELL_CHECK.pop(msg.id, None)
