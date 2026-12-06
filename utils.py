@@ -1,40 +1,189 @@
-import logging
-from pyrogram.errors import InputUserDeactivated, UserNotParticipant, FloodWait, UserIsBlocked, PeerIdInvalid
-from info import *
 import asyncio
-from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
-from pyrogram.errors import FloodWait, UserIsBlocked, MessageNotModified, PeerIdInvalid
-from pyrogram import enums, filters
-from typing import Union
-import re
+import logging
 import os
-from datetime import datetime 
-from typing import List
-from database.users_chats_db import db
-from bs4 import BeautifulSoup
-import requests
-import aiohttp
-from rapidfuzz import fuzz
+import re
 import urllib.parse
-from shortzy import Shortzy
+from datetime import datetime, timedelta
+from html import escape
+
+import aiohttp
+import motor.motor_asyncio
+from pymongo import UpdateOne
 import regex
-import http.client
-import json
+from bs4 import BeautifulSoup
+from pyrogram import enums, filters
+from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, UserIsBlocked, UserNotParticipant
+from rapidfuzz import fuzz
+from shortzy import Shortzy
+
+from info import *
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-BTN_URL_REGEX = re.compile(
-    r"(\[([^\[]+?)\]\((buttonurl|buttonalert):(?:/{0,2})(.+?)(:same)?\))"
-)
+class Database:
+    def __init__(self, uri, database_name):
+        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri)
+        self.db = self._client[database_name]
+        self.col = self.db.users
+        self.grp = self.db.groups
+        self.cache = self.db.bot_cache
 
-BANNED = {}
-SECOND_SHORTENER = {}
-SMART_OPEN = '“'
-SMART_CLOSE = '”'
-START_CHAR = ('\'', '"', SMART_OPEN)
-SHORT = {}
+    def new_user(self, id, name):
+        return {
+            "id": int(id),
+            "name": name,
+            "ban_status": {"is_banned": False, "ban_reason": ""},
+        }
+
+    async def add_user(self, id, name):
+        await self.col.update_one(
+            {"id": int(id)},
+            {"$setOnInsert": self.new_user(id, name)},
+            upsert=True,
+        )
+
+    async def is_user_exist(self, id):
+        return bool(await self.col.find_one({"id": int(id)}, {"_id": 1}))
+
+    async def total_users_count(self):
+        return await self.col.count_documents({})
+
+    async def remove_ban(self, id):
+        await self.col.update_one(
+            {"id": int(id)},
+            {"$set": {"ban_status": {"is_banned": False, "ban_reason": ""}}},
+        )
+
+    async def ban_user(self, user_id, ban_reason="No Reason"):
+        await self.col.update_one(
+            {"id": int(user_id)},
+            {"$set": {"ban_status": {"is_banned": True, "ban_reason": ban_reason}}},
+        )
+
+    async def get_ban_status(self, id):
+        default = {"is_banned": False, "ban_reason": ""}
+        user = await self.col.find_one({"id": int(id)})
+        return user.get("ban_status", default) if user else default
+
+    async def get_all_users(self):
+        return self.col.find({})
+
+    async def delete_user(self, user_id):
+        await self.col.delete_many({"id": int(user_id)})
+
+    async def connect_group(self, chat_id, title):
+        await self.grp.update_one(
+            {"id": int(chat_id)},
+            {
+                "$set": {"title": title, "connected": True},
+                "$setOnInsert": {"settings": {}},
+            },
+            upsert=True,
+        )
+
+    async def disconnect_group(self, chat_id):
+        await self.grp.update_one(
+            {"id": int(chat_id)},
+            {"$set": {"connected": False}},
+            upsert=True,
+        )
+
+    async def is_group_connected(self, chat_id):
+        group = await self.grp.find_one({"id": int(chat_id)}, {"connected": 1})
+        return bool(group and group.get("connected") is True)
+
+    async def get_group_settings(self, chat_id):
+        group = await self.grp.find_one({"id": int(chat_id)}, {"settings": 1})
+        return group.get("settings", {}) if group else {}
+
+    async def set_group_setting(self, chat_id, key, value):
+        await self.grp.update_one(
+            {"id": int(chat_id)},
+            {"$set": {f"settings.{key}": value}},
+            upsert=True,
+        )
+
+    async def remove_group_setting(self, chat_id, key):
+        await self.grp.update_one(
+            {"id": int(chat_id)},
+            {"$unset": {f"settings.{key}": ""}},
+            upsert=True,
+        )
+
+    async def total_chat_count(self):
+        return await self.grp.count_documents({"connected": True})
+
+    async def get_all_chats(self):
+        return self.grp.find({"connected": True})
+
+    async def ensure_cache_indexes(self):
+        await self.cache.create_index(
+            "expires_at",
+            expireAfterSeconds=0,
+        )
+
+    async def set_cache(self, key, data, ttl=600):
+        await self.cache.update_one(
+            {"_id": key},
+            {
+                "$set": {
+                    "data": data,
+                    "expires_at": datetime.utcnow() + timedelta(seconds=ttl),
+                }
+            },
+            upsert=True,
+        )
+
+    async def set_cache_many(self, items, ttl=600):
+        """Save many (key, data) pairs in ONE database call."""
+        if not items:
+            return
+        expires = datetime.utcnow() + timedelta(seconds=ttl)
+        await self.cache.bulk_write(
+            [
+                UpdateOne({"_id": key}, {"$set": {"data": data, "expires_at": expires}}, upsert=True)
+                for key, data in items
+            ],
+            ordered=False,
+        )
+
+    async def get_cache(self, key):
+        item = await self.cache.find_one({"_id": key})
+        if not item:
+            return None
+        if item.get("expires_at") and item["expires_at"] <= datetime.utcnow():
+            await self.cache.delete_one({"_id": key})
+            return None
+        return item.get("data")
+
+    async def delete_cache(self, key):
+        await self.cache.delete_one({"_id": key})
+
+    async def pop_cache(self, key):
+        item = await self.cache.find_one_and_delete({"_id": key})
+        if not item or (item.get("expires_at") and item["expires_at"] <= datetime.utcnow()):
+            return None
+        return item.get("data")
+
+    async def set_restart_flag(self):
+        await self.set_cache("__manual_restart__", {"restart": True}, ttl=600)
+
+    async def consume_restart_flag(self):
+        data = await self.get_cache("__manual_restart__")
+        if data:
+            await self.delete_cache("__manual_restart__")
+            return True
+        return False
+
+    async def get_db_size(self):
+        return (await self.db.command("dbstats"))["dataSize"]
+
+db = Database(DATABASE_URI, DATABASE_NAME)
+
 HTTP_SESSION = None
+OWNER_ALERT_COOLDOWN = 600
+_last_owner_alert = 0.0
 
 async def get_http_session():
     global HTTP_SESSION
@@ -49,15 +198,27 @@ async def close_http_session():
         HTTP_SESSION = None
 
 class temp(object):
-    BANNED_USERS = []
-    ME = None
-    CURRENT=int(os.environ.get("SKIP", 2))
-    CANCEL = False
-    MELCOW = {}
     U_NAME = None
-    B_NAME = None
+    CURRENT = int(os.environ.get("SKIP", 2))
+    CANCEL = False
+    SAVED = 0
+    DUP = 0
+    DEL = 0
     GROUP_ACCESS = {}
     SETTINGS = {}
+
+async def delete_later(message, seconds=600):
+    await asyncio.sleep(seconds)
+    try:
+        await message.delete()
+    except FloodWait as e:
+        await asyncio.sleep(e.value + 1)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error("Auto-delete failed in chat %s: %s", getattr(getattr(message, "chat", None), "id", "?"), e)
 
 async def is_subscribed(bot, query):
     try:
@@ -73,28 +234,31 @@ async def is_subscribed(bot, query):
     return False
 
 async def broadcast_messages(user_id, message):
-    try:
-        await message.copy(chat_id=user_id)
-        return True, "Success"
-    except FloodWait as e:
-        await asyncio.sleep(e.x)
-        return await broadcast_messages(user_id, message)
-    except InputUserDeactivated:
-        await db.delete_user(int(user_id))
-        logging.info(f"{user_id}-Removed from Database, since deleted account.")
-        return False, "Deleted"
-    except UserIsBlocked:
-        logging.info(f"{user_id} -Blocked the bot.")
-        return False, "Blocked"
-    except PeerIdInvalid:
-        await db.delete_user(int(user_id))
-        logging.info(f"{user_id} - PeerIdInvalid")
-        return False, "Error"
-    except Exception as e:
-        return False, "Error"
+    """Copy `message` to `user_id`. Returns (sent, reason).
 
+    reason is one of: Success, Blocked, Deleted, Invalid, Error.
+    """
+    for _ in range(3):
+        try:
+            await message.copy(chat_id=user_id)
+            return True, "Success"
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 1)
+        except InputUserDeactivated:
+            await db.delete_user(int(user_id))
+            logger.info("%s removed from database, account deleted.", user_id)
+            return False, "Deleted"
+        except UserIsBlocked:
+            return False, "Blocked"
+        except PeerIdInvalid:
+            # Not a reason to delete the user: after a redeploy the session has
+            # no cached peers, so valid users raise this too.
+            return False, "Invalid"
+        except Exception:
+            logger.exception("Broadcast to %s failed", user_id)
+            return False, "Error"
+    return False, "Error"
 
-    
 async def search_gagala(text):
 
     query = urllib.parse.quote_plus(text)
@@ -162,7 +326,6 @@ def _as_bool(value, default):
             return False
     return default
 
-
 async def get_settings(group_id):
     group_id = int(group_id)
     settings = temp.SETTINGS.get(group_id)
@@ -180,7 +343,6 @@ async def get_settings(group_id):
     }
     temp.SETTINGS[group_id] = settings
     return settings
-
 
 async def save_group_settings(group_id, key, value):
     allowed = {
@@ -217,8 +379,6 @@ async def save_group_settings(group_id, key, value):
         settings[key] = value
         return
 
-    # Shortener configuration is per-group. If it matches the global default,
-    # remove the override so future info.py changes automatically apply.
     defaults = {
         "shortlink": SHORT1_URL,
         "shortlink_api": SHORT1_API,
@@ -241,16 +401,6 @@ async def is_group_connected(chat_id):
     temp.GROUP_ACCESS[chat_id] = connected
     return connected
 
-
-async def set_group_connected(chat_id, connected):
-    chat_id = int(chat_id)
-    if connected:
-        await db.connect_group(chat_id, "")
-    else:
-        await db.disconnect_group(chat_id)
-    temp.GROUP_ACCESS[chat_id] = connected
-
-
 async def connected_group_filter(_, __, update):
     chat = getattr(update, "chat", None)
     if chat is None and getattr(update, "message", None):
@@ -261,132 +411,60 @@ async def connected_group_filter(_, __, update):
         return True
     return await is_group_connected(chat.id)
 
-
 connected_group = filters.create(connected_group_filter)
 
-
 def get_size(size):
-    """Get size in readable format"""
 
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
     size = float(size)
     i = 0
-    while size >= 1024.0 and i < len(units):
+    while size >= 1024.0 and i < len(units) - 1:
         i += 1
         size /= 1024.0
     return "%.2f %s" % (size, units[i])
 
-def split_list(l, n):
-    for i in range(0, len(l), n):
-        yield l[i:i + n]  
+def user_link(user_id, name):
+    return f'<a href="tg://user?id={user_id}">{escape(str(name or "User"))}</a>'
 
-def get_file_id(msg: Message):
-    if msg.media:
-        for message_type in (
-            "photo",
-            "animation",
-            "audio",
-            "document",
-            "video",
-            "video_note",
-            "voice",
-            "sticker"
-        ):
-            obj = getattr(msg, message_type)
-            if obj:
-                setattr(obj, "message_type", message_type)
-                return obj
+def field(label, value):
+    return f"<b>{label}:</b> <code>{escape(str(value))}</code>"
 
-def extract_user(message: Message) -> Union[int, str]:
-    """extracts the user from a message"""
-    user_id = None
-    user_first_name = None
-    if message.reply_to_message:
-        user_id = message.reply_to_message.from_user.id
-        user_first_name = message.reply_to_message.from_user.first_name
+_WORD_RE = re.compile(r"(?<![\w'])[^\W\d_][\w']*")
+_EPISODE_RE = re.compile(r"s\d{1,2}(?:e\d{1,3})?", re.I)
+_YEAR_RE = re.compile(r"(?<![\w(\[])(?<!\d-)((?:19|20)\d{2})(?![\w)\]]|-\d)")
+_WRAPPED_YEAR_RE = re.compile(r"[(\[](?:19|20)\d{2}[)\]]")
 
-    elif len(message.command) > 1:
-        if (
-            len(message.entities) > 1 and
-            message.entities[1].type == enums.MessageEntityType.TEXT_MENTION
-        ):
-           
-            required_entity = message.entities[1]
-            user_id = required_entity.user.id
-            user_first_name = required_entity.user.first_name
-        else:
-            user_id = message.command[1]
-            user_first_name = user_id
-        try:
-            user_id = int(user_id)
-        except ValueError:
-            pass
-    else:
-        user_id = message.from_user.id
-        user_first_name = message.from_user.first_name
-    return (user_id, user_first_name)
+_SEASON_EPISODE_RE = re.compile(
+    r"\b(?:season\s*|s)(\d{1,2})\s*(?:episode|ep|e)\s*(\d{1,3})\b", re.I
+)
+_SEASON_ONLY_RE = re.compile(r"\b(?:season\s*|s)(\d{1,2})\b", re.I)
+_EPISODE_ONLY_RE = re.compile(r"\b(?:(?:episode|ep)\s*|e)(\d{1,3})\b", re.I)
 
-def last_online(from_user):
-    time = ""
-    if from_user.is_bot:
-        time += "🤖 Bot :("
-    elif from_user.status == enums.UserStatus.RECENTLY:
-        time += "Recently"
-    elif from_user.status == enums.UserStatus.LAST_WEEK:
-        time += "Within the last week"
-    elif from_user.status == enums.UserStatus.LAST_MONTH:
-        time += "Within the last month"
-    elif from_user.status == enums.UserStatus.LONG_AGO:
-        time += "A long time ago :("
-    elif from_user.status == enums.UserStatus.ONLINE:
-        time += "Currently Online"
-    elif from_user.status == enums.UserStatus.OFFLINE:
-        time += from_user.last_online_date.strftime("%a, %d %b %Y, %H:%M:%S")
-    return time
+def fix_episodes(text):
+    text = _SEASON_EPISODE_RE.sub(lambda m: f"s{int(m[1]):02d}e{int(m[2]):02d}", text)
+    text = _SEASON_ONLY_RE.sub(lambda m: f"s{int(m[1]):02d}", text)
+    text = _EPISODE_ONLY_RE.sub(lambda m: f"e{int(m[1]):02d}", text)
+    return re.sub(r"\s+", " ", text).strip()
 
-def split_quotes(text: str) -> List:
-    if not any(text.startswith(char) for char in START_CHAR):
-        return text.split(None, 1)
-    counter = 1  # ignore first char -> is some kind of quote
-    while counter < len(text):
-        if text[counter] == "\\":
-            counter += 1
-        elif text[counter] == text[0] or (text[0] == SMART_OPEN and text[counter] == SMART_CLOSE):
-            break
-        counter += 1
-    else:
-        return text.split(None, 1)
+def pretty_name(name):
 
-    key = remove_escapes(text[1:counter].strip())
-    
-    rest = text[counter + 1:].strip()
-    if not key:
-        key = text[0] + text[0]
-    return list(filter(None, [key, rest]))
+    def capitalise(m):
+        word = m.group(0)
+        if _EPISODE_RE.fullmatch(word):
+            return word.upper()
+        if any(ch.isdigit() for ch in word):
+            return word
+        return word[0].upper() + word[1:]
 
-def remove_escapes(text: str) -> str:
-    res = ""
-    is_escaped = False
-    for counter in range(len(text)):
-        if is_escaped:
-            res += text[counter]
-            is_escaped = False
-        elif text[counter] == "\\":
-            is_escaped = True
-        else:
-            res += text[counter]
-    return res
+    text = _WORD_RE.sub(capitalise, name or "")
 
-def humanbytes(size):
-    if not size:
-        return ""
-    power = 2**10
-    n = 0
-    Dic_powerN = {0: ' ', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti'}
-    while size > power:
-        size /= power
-        n += 1
-    return str(round(size, 2)) + " " + Dic_powerN[n] + 'B'
+    hits = [] if _WRAPPED_YEAR_RE.search(text) else list(_YEAR_RE.finditer(text))
+    if hits:
+        last = hits[-1]
+        lone_title = len(hits) == 1 and not text[:last.start()].strip()
+        if not lone_title:
+            text = f"{text[:last.start()]}({last.group(1)}){text[last.end():]}"
+    return text
 
 async def get_shortlink(chat_id, link, client=None):
     settings = await get_settings(chat_id)
@@ -423,72 +501,66 @@ async def get_shortlink(chat_id, link, client=None):
             except Exception as notify_error:
                 logger.error("Failed to send admin notification: %s", notify_error)
 
+    async def notify_owner_all_down(primary_err, secondary_err):
+        global _last_owner_alert
+        now = asyncio.get_running_loop().time()
+        if not client or now - _last_owner_alert < OWNER_ALERT_COOLDOWN:
+            return
+        _last_owner_alert = now
+
+        primary_err = " ".join(primary_err.split())[:200] or "Unknown error"
+        secondary_err = " ".join(secondary_err.split())[:200] or "Unknown error"
+
+        chat_line = field('💬 Chat', chat_id)
+        try:
+            chat = await client.get_chat(chat_id)
+            title = escape(str(chat.title or chat_id))
+            if chat.username:
+                url = f"https://t.me/{chat.username}"
+            elif str(chat_id).startswith("-100"):
+                url = f"https://t.me/c/{str(chat_id)[4:]}/1"
+            else:
+                url = None
+            if url:
+                chat_line = f'<b>💬 Chat:</b> <a href="{url}">{title}</a>'
+            else:
+                chat_line = f'<b>💬 Chat:</b> {title}'
+        except Exception:
+            pass
+
+        try:
+            await client.send_message(
+                OWNER_ID,
+                "<b>🚨 Both Shorteners Failed\n━━━━━━━━━━━━━━</b>\n"
+                f"{field('🗃 Primary', primary_site)}\n"
+                f"{field('❗ Error', primary_err)}\n"
+                f"{field('🗃 Backup', secondary_site)}\n"
+                f"{field('❗ Error', secondary_err)}\n"
+                f"{chat_line}",
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception as e:
+            logger.error("Failed to notify owner: %s", e)
+
+    primary_error = ""
     try:
         return await _request_shorten(primary_site, primary_api)
     except Exception as first_error:
+        primary_error = str(first_error)
         logger.warning("Primary shortener failed: %s", first_error)
-        await notify_admin(str(first_error), primary_site)
+        await notify_admin(primary_error, primary_site)
 
     try:
         return await _request_shorten(secondary_site, secondary_api)
     except Exception as second_error:
         logger.error("Secondary shortener failed: %s", second_error)
         await notify_admin(str(second_error), secondary_site)
+        await notify_owner_all_down(primary_error, str(second_error))
         raise RuntimeError("All shorteners are down.") from second_error
-
 
 async def extract_v2(text):
     text = text.lower()
-
-    # remove emojis & symbols early
     text = regex.sub(r'\p{So}', '', text)
     text = re.sub(r"[@!$_\-.+:*#⁓(),/?]", " ", text)
-
-    # normalize season / episode words
-    text = re.sub(
-        r'\bseason\s*(\d{1,2})\b',
-        lambda m: f's{m.group(1).zfill(2)}',
-        text
-    )
-    text = re.sub(
-        r'\bepisode\s*(\d{1,2})\b',
-        lambda m: f'e{m.group(1).zfill(2)}',
-        text
-    )
-
-    # normalize short forms
-    text = re.sub(r'\bs(\d)\b', r's0\1', text)
-    text = re.sub(r'\be(\d)\b', r'e0\1', text)
-    text = re.sub(
-        r'\bep\s*(\d{1,2})\b',
-        lambda m: f"e{m.group(1).zfill(2)}",
-        text
-    )
-
-    # 🔥 normalize ALL season + episode combinations
-
-    # season 5 episode 1 / season 5 ep1
-    text = re.sub(
-        r'season\s*(\d{1,2})\s*(?:episode|ep)\s*(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-
-    # s5 episode 1 / s5 ep1 / s05 ep01
-    text = re.sub(
-        r's(\d{1,2})\s*(?:episode|ep)\s*(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-
-    # s5 e1 / s05 e01 / s5e1
-    text = re.sub(
-        r's(\d{1,2})\s*e(\d{1,2})',
-        lambda m: f"s{m.group(1).zfill(2)}e{m.group(2).zfill(2)}",
-        text
-    )
-
-    # cleanup spaces
-    text = re.sub(r'\s+', ' ', text).strip()
-
-    return text
+    return fix_episodes(text)
