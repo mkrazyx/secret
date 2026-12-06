@@ -15,6 +15,11 @@ from utils import db, delete_later, get_settings, get_shortlink, get_size, is_gr
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
+
+# Look-alike link words: the first is used on the group result list,
+# the second on the link hidden behind the ad. Do not change them casually.
+LINK_FILES = "qlIpa"
+LINK_SHORT = "qIlpa"
 SPELL_CHECK = {}
 GLOBAL_SEM = asyncio.Semaphore(12)
 USER_COOLDOWN = {}
@@ -110,7 +115,7 @@ def build_results_caption(chat_id, search, files):
         title = file_title(file)
         cap += (
             f"🍿 <a href=\"https://telegram.me/{temp.U_NAME}"
-            f"?start=files_{chat_id}_{file.file_id}\">"
+            f"?start={LINK_FILES}_{chat_id}_{file.file_id}\">"
             f"[{get_size(file.file_size)}] {escape(title)}</a>\n\n"
         )
 
@@ -408,7 +413,7 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     try:
         short_url = await get_shortlink(
             chat_id,
-            f"https://telegram.me/{temp.U_NAME}?start=short_{chat_id}_{file_id}",
+            f"https://telegram.me/{temp.U_NAME}?start={LINK_SHORT}_{chat_id}_{file_id}",
             client=client,
         )
     except Exception:
@@ -519,7 +524,7 @@ async def start(client, message):
         )
 
     parts = data.split("_", 2)
-    if len(parts) != 3 or parts[0] not in {"files", "short"}:
+    if len(parts) != 3 or parts[0] not in {LINK_FILES, LINK_SHORT}:
         return
     pre, payload_chat_id, file_id = parts
 
@@ -530,7 +535,7 @@ async def start(client, message):
             "<b>⌛ Link Expired, Search Again in Group!</b>"
         )
 
-    if pre == "short":
+    if pre == LINK_SHORT:
         if not await send_file_to_user(client, message.from_user.id, file_id):
             await message.reply("<b>❌ No such file exists</b>")
         return
