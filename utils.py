@@ -190,8 +190,14 @@ async def delete_later(message, seconds=600):
     await asyncio.sleep(seconds)
     try:
         await message.delete()
-    except Exception:
-        pass
+    except FloodWait as e:
+        await asyncio.sleep(e.value + 1)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error("Auto-delete failed in chat %s: %s", getattr(getattr(message, "chat", None), "id", "?"), e)
 
 async def is_premium_user(user_id):
     if int(user_id) == OWNER:
