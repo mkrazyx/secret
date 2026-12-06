@@ -2,6 +2,8 @@ import asyncio
 import base64
 import logging
 import re
+import time
+from collections import OrderedDict
 from html import escape
 from struct import pack
 from marshmallow.exceptions import ValidationError
@@ -16,6 +18,15 @@ from info import *
 from utils import connected_group, extract_v2, field, fix_episodes, pretty_name, temp
 
 PAGE_SIZE = 10
+
+# Remembers recent searches for 2 minutes so the same search (or flipping
+# between pages) does not have to scan the whole database again.
+SEARCH_CACHE = OrderedDict()
+SEARCH_CACHE_TTL = 120
+SEARCH_CACHE_MAX = 300
+
+def clear_search_cache():
+    SEARCH_CACHE.clear()
 
 client = AsyncIOMotorClient(DATABASE_URI)
 mongo_db = client[DATABASE_NAME]
@@ -97,6 +108,28 @@ async def save_file(media):
     return True, 1
 
 async def get_search_results(query, offset=0):
+    try:
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
+
+    key = (" ".join(str(query).casefold().split()), offset)
+    now = time.monotonic()
+    hit = SEARCH_CACHE.get(key)
+    if hit and now - hit[0] < SEARCH_CACHE_TTL:
+        SEARCH_CACHE.move_to_end(key)
+        files, next_offset, total = hit[1]
+        return list(files), next_offset, total
+
+    files, next_offset, total = await _search_db(query, offset)
+    if files:
+        SEARCH_CACHE[key] = (now, (list(files), next_offset, total))
+        SEARCH_CACHE.move_to_end(key)
+        while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
+            SEARCH_CACHE.popitem(last=False)
+    return files, next_offset, total
+
+async def _search_db(query, offset=0):
     max_results = PAGE_SIZE
 
     try:
@@ -198,6 +231,7 @@ async def delete_bad_files(query):
     if not mongo_filter:
         return 0
     result = await Media.collection.delete_many(mongo_filter)
+    clear_search_cache()
     return result.deleted_count
 
 async def get_file_details(file_id):

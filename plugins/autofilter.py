@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import re
+import secrets
 import time as _time
 from html import escape
 
@@ -47,6 +48,9 @@ def remove_words(text):
 
 def is_spam(uid, cooldown=2):
     now = _time.monotonic()
+    if len(USER_COOLDOWN) > 5000:
+        for old_uid in [u for u, t in USER_COOLDOWN.items() if now - t > 60]:
+            del USER_COOLDOWN[old_uid]
     last = USER_COOLDOWN.get(uid, 0)
     if now - last < cooldown:
         return True
@@ -115,12 +119,14 @@ def build_results_caption(chat_id, search, files):
     return cap
 
 async def store_file_links(chat_id, files):
-    for file in files:
-        await db.set_cache(
+    await asyncio.gather(*(
+        db.set_cache(
             f"file:{chat_id}:{file.file_id}",
             {"chat_id": chat_id},
             ttl=660,
         )
+        for file in files
+    ))
 
 async def store_pagination(key, search):
     await db.set_cache(
@@ -155,7 +161,7 @@ async def next_page(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return
+        return await query.answer("⏳ Please wait a moment")
 
     async with GLOBAL_SEM:
         try:
@@ -208,7 +214,7 @@ async def advantage_spoll_choker(bot, query):
     if not await is_group_connected(query.message.chat.id):
         return await query.answer("This group is not connected.", show_alert=True)
     if is_spam(query.from_user.id):
-        return
+        return await query.answer("⏳ Please wait a moment")
 
     async with GLOBAL_SEM:
         try:
@@ -244,8 +250,7 @@ async def advantage_spoll_choker(bot, query):
         else:
             try:
                 msg = await query.message.edit_text(text=NO_RESULTS, disable_web_page_preview=True)
-                await asyncio.sleep(60)
-                await msg.delete()
+                asyncio.create_task(delete_later(msg, 60))
             except Exception:
                 pass
 
@@ -370,9 +375,15 @@ async def advantage_spell_chok(client, msg):
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{user_id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
     asyncio.create_task(delete_later(msg))
+    asyncio.create_task(expire_spell_check(k, msg.id))
+
+async def expire_spell_check(k, msg_id):
     await asyncio.sleep(60)
-    await k.delete()
-    SPELL_CHECK.pop(msg.id, None)
+    try:
+        await k.delete()
+    except Exception:
+        pass
+    SPELL_CHECK.pop(msg_id, None)
 
 async def send_file_to_user(client, user_id, file_id):
     files = await get_file_details(file_id)
@@ -399,10 +410,13 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     file = files[0]
     title = file_title(file)
 
+    token = secrets.token_hex(8)
+    await db.set_cache(f"short:{token}", {"file_id": file_id, "user_id": user_id}, ttl=3600)
+
     try:
         short_url = await get_shortlink(
             chat_id,
-            f"https://telegram.me/{temp.U_NAME}?start=short_{chat_id}_{file_id}",
+            f"https://telegram.me/{temp.U_NAME}?start=short_{token}",
             client=client,
         )
     except Exception:
@@ -519,8 +533,22 @@ async def start(client, message):
             parse_mode=enums.ParseMode.HTML,
         )
 
+    if data.startswith("short_"):
+        token_data = await db.get_cache(f"short:{data[6:]}")
+        if not token_data:
+            return await message.reply_text(
+                "<b>⌛ Link Expired, Search Again in Group!</b>"
+            )
+        if token_data.get("user_id") != message.from_user.id:
+            return await message.reply_text(
+                "<b>🔒 This link was made for another user. Please search again in the group.</b>"
+            )
+        if not await send_file_to_user(client, message.from_user.id, token_data["file_id"]):
+            await message.reply("<b>❌ No such file exists</b>")
+        return
+
     parts = data.split("_", 2)
-    if len(parts) != 3 or parts[0] not in {"files", "short"}:
+    if len(parts) != 3 or parts[0] != "files":
         return
     pre, payload_chat_id, file_id = parts
 
@@ -530,11 +558,6 @@ async def start(client, message):
         return await message.reply_text(
             "<b>⌛ Link Expired, Search Again in Group!</b>"
         )
-
-    if pre == "short":
-        if not await send_file_to_user(client, message.from_user.id, file_id):
-            await message.reply("<b>❌ No such file exists</b>")
-        return
 
     settings = await get_settings(chat_id)
 
