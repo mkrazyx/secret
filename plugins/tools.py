@@ -12,7 +12,7 @@ from pyrogram.errors import FloodWait, MessageNotModified, MessageTooLong, PeerI
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from info import *
 from utils import broadcast_messages, connected_group, db, field, get_settings, is_group_connected, save_group_settings, temp, user_link
-from plugins.index import Media, count_bad_files, delete_bad_files, normalize, unpack_new_file_id
+from plugins.index import Media, clear_search_cache, count_bad_files, delete_bad_files, normalize, unpack_new_file_id
 
 BROADCAST_CANCEL = set()
 
@@ -263,6 +263,7 @@ async def delete(bot, message):
 
     file_id, _ = unpack_new_file_id(media.file_id)
     result = await Media.collection.delete_one({'_id': file_id})
+    clear_search_cache()
 
     await message.reply("<b>🗑 File Deleted</b>" if result.deleted_count else "<b>❌ File not found in database</b>", quote=True)
 
@@ -488,6 +489,7 @@ async def delete_all_index_confirm(bot, callback):
     if callback.from_user.id not in ADMINS:
         return await callback.answer("⛔ Unauthorized", show_alert=True)
     await Media.collection.drop()
+    clear_search_cache()
     await callback.answer("✅ Done")
     await callback.message.edit("<b>✅ All indexed files deleted</b>")
 

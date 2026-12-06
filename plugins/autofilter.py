@@ -47,6 +47,9 @@ def remove_words(text):
 
 def is_spam(uid, cooldown=2):
     now = _time.monotonic()
+    if len(USER_COOLDOWN) > 5000:
+        for old_uid in [u for u, t in USER_COOLDOWN.items() if now - t > 60]:
+            del USER_COOLDOWN[old_uid]
     last = USER_COOLDOWN.get(uid, 0)
     if now - last < cooldown:
         return True
@@ -115,12 +118,10 @@ def build_results_caption(chat_id, search, files):
     return cap
 
 async def store_file_links(chat_id, files):
-    for file in files:
-        await db.set_cache(
-            f"file:{chat_id}:{file.file_id}",
-            {"chat_id": chat_id},
-            ttl=660,
-        )
+    await db.set_cache_many(
+        [(f"file:{chat_id}:{file.file_id}", {"chat_id": chat_id}) for file in files],
+        ttl=660,
+    )
 
 async def store_pagination(key, search):
     await db.set_cache(
@@ -244,8 +245,7 @@ async def advantage_spoll_choker(bot, query):
         else:
             try:
                 msg = await query.message.edit_text(text=NO_RESULTS, disable_web_page_preview=True)
-                await asyncio.sleep(60)
-                await msg.delete()
+                asyncio.create_task(delete_later(msg, 60))
             except Exception:
                 pass
 
@@ -370,9 +370,15 @@ async def advantage_spell_chok(client, msg):
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{user_id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
     asyncio.create_task(delete_later(msg))
+    asyncio.create_task(expire_spell_check(k, msg.id))
+
+async def expire_spell_check(k, msg_id):
     await asyncio.sleep(60)
-    await k.delete()
-    SPELL_CHECK.pop(msg.id, None)
+    try:
+        await k.delete()
+    except Exception:
+        pass
+    SPELL_CHECK.pop(msg_id, None)
 
 async def send_file_to_user(client, user_id, file_id):
     files = await get_file_details(file_id)
