@@ -30,18 +30,10 @@ class Database:
         self.cache = self.db.bot_cache
 
     def new_user(self, id, name):
-        return {
-            "id": int(id),
-            "name": name,
-            "ban_status": {"is_banned": False, "ban_reason": ""},
-        }
+        return {"id": int(id), "name": name, "ban_status": {"is_banned": False, "ban_reason": ""}}
 
     async def add_user(self, id, name):
-        await self.col.update_one(
-            {"id": int(id)},
-            {"$setOnInsert": self.new_user(id, name)},
-            upsert=True,
-        )
+        await self.col.update_one({"id": int(id)}, {"$setOnInsert": self.new_user(id, name)}, upsert=True)
 
     async def is_user_exist(self, id):
         return bool(await self.col.find_one({"id": int(id)}, {"_id": 1}))
@@ -50,16 +42,10 @@ class Database:
         return await self.col.count_documents({})
 
     async def remove_ban(self, id):
-        await self.col.update_one(
-            {"id": int(id)},
-            {"$set": {"ban_status": {"is_banned": False, "ban_reason": ""}}},
-        )
+        await self.col.update_one({"id": int(id)}, {"$set": {"ban_status": {"is_banned": False, "ban_reason": ""}}})
 
     async def ban_user(self, user_id, ban_reason="No Reason"):
-        await self.col.update_one(
-            {"id": int(user_id)},
-            {"$set": {"ban_status": {"is_banned": True, "ban_reason": ban_reason}}},
-        )
+        await self.col.update_one({"id": int(user_id)}, {"$set": {"ban_status": {"is_banned": True, "ban_reason": ban_reason}}})
 
     async def get_ban_status(self, id):
         default = {"is_banned": False, "ban_reason": ""}
@@ -73,21 +59,10 @@ class Database:
         await self.col.delete_many({"id": int(user_id)})
 
     async def connect_group(self, chat_id, title):
-        await self.grp.update_one(
-            {"id": int(chat_id)},
-            {
-                "$set": {"title": title, "connected": True},
-                "$setOnInsert": {"settings": {}},
-            },
-            upsert=True,
-        )
+        await self.grp.update_one({"id": int(chat_id)}, {"$set": {"title": title, "connected": True}, "$setOnInsert": {"settings": {}}}, upsert=True)
 
     async def disconnect_group(self, chat_id):
-        await self.grp.update_one(
-            {"id": int(chat_id)},
-            {"$set": {"connected": False}},
-            upsert=True,
-        )
+        await self.grp.update_one({"id": int(chat_id)}, {"$set": {"connected": False}}, upsert=True)
 
     async def is_group_connected(self, chat_id):
         group = await self.grp.find_one({"id": int(chat_id)}, {"connected": 1})
@@ -98,18 +73,10 @@ class Database:
         return group.get("settings", {}) if group else {}
 
     async def set_group_setting(self, chat_id, key, value):
-        await self.grp.update_one(
-            {"id": int(chat_id)},
-            {"$set": {f"settings.{key}": value}},
-            upsert=True,
-        )
+        await self.grp.update_one({"id": int(chat_id)}, {"$set": {f"settings.{key}": value}}, upsert=True)
 
     async def remove_group_setting(self, chat_id, key):
-        await self.grp.update_one(
-            {"id": int(chat_id)},
-            {"$unset": {f"settings.{key}": ""}},
-            upsert=True,
-        )
+        await self.grp.update_one({"id": int(chat_id)}, {"$unset": {f"settings.{key}": ""}}, upsert=True)
 
     async def total_chat_count(self):
         return await self.grp.count_documents({"connected": True})
@@ -118,22 +85,10 @@ class Database:
         return self.grp.find({"connected": True})
 
     async def ensure_cache_indexes(self):
-        await self.cache.create_index(
-            "expires_at",
-            expireAfterSeconds=0,
-        )
+        await self.cache.create_index("expires_at", expireAfterSeconds=0)
 
     async def set_cache(self, key, data, ttl=600):
-        await self.cache.update_one(
-            {"_id": key},
-            {
-                "$set": {
-                    "data": data,
-                    "expires_at": datetime.utcnow() + timedelta(seconds=ttl),
-                }
-            },
-            upsert=True,
-        )
+        await self.cache.update_one({"_id": key}, {"$set": {"data": data, "expires_at": datetime.utcnow() + timedelta(seconds=ttl)}}, upsert=True)
 
     async def set_cache_many(self, items, ttl=600):
         """Save many (key, data) pairs in ONE database call."""
@@ -141,11 +96,7 @@ class Database:
             return
         expires = datetime.utcnow() + timedelta(seconds=ttl)
         await self.cache.bulk_write(
-            [
-                UpdateOne({"_id": key}, {"$set": {"data": data, "expires_at": expires}}, upsert=True)
-                for key, data in items
-            ],
-            ordered=False,
+            [UpdateOne({"_id": key}, {"$set": {"data": data, "expires_at": expires}}, upsert=True) for key, data in items], ordered=False
         )
 
     async def get_cache(self, key):
@@ -265,31 +216,20 @@ async def search_gagala(text):
 
     url = f"https://html.duckduckgo.com/html/?q={query}"
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        )
-    }
+    headers = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")}
 
     timeout = aiohttp.ClientTimeout(total=8)
 
     try:
         session = await get_http_session()
-        async with session.get(
-            url,
-            headers=headers,
-            timeout=timeout,
-        ) as response:
+        async with session.get(url, headers=headers, timeout=timeout) as response:
             if response.status != 200:
                 return []
             html = await response.text()
 
         soup = BeautifulSoup(html, "html.parser")
 
-        titles = soup.find_all(
-            "a",
-            class_="result__a"
-        )
+        titles = soup.find_all("a", class_="result__a")
 
         results = []
 
@@ -297,10 +237,7 @@ async def search_gagala(text):
 
             title = t.get_text(strip=True)
 
-            score = fuzz.token_set_ratio(
-                text.lower(),
-                title.lower()
-            )
+            score = fuzz.token_set_ratio(text.lower(), title.lower())
 
             if score >= 25:
                 results.append((score, title))
@@ -347,14 +284,7 @@ async def get_settings(group_id):
     return settings
 
 async def save_group_settings(group_id, key, value):
-    allowed = {
-        "spell_check",
-        "is_shortlink",
-        "shortlink",
-        "shortlink_api",
-        "second_shortlink",
-        "second_shortlink_api",
-    }
+    allowed = {"spell_check", "is_shortlink", "shortlink", "shortlink_api", "second_shortlink", "second_shortlink_api"}
     if key not in allowed:
         return
 
@@ -381,12 +311,7 @@ async def save_group_settings(group_id, key, value):
         settings[key] = value
         return
 
-    defaults = {
-        "shortlink": SHORT1_URL,
-        "shortlink_api": SHORT1_API,
-        "second_shortlink": SHORT2_URL,
-        "second_shortlink_api": SHORT2_API,
-    }
+    defaults = {"shortlink": SHORT1_URL, "shortlink_api": SHORT1_API, "second_shortlink": SHORT2_URL, "second_shortlink_api": SHORT2_API}
     value = str(value).strip()
     if value == str(defaults[key]):
         await db.remove_group_setting(group_id, key)
@@ -436,9 +361,7 @@ _EPISODE_RE = re.compile(r"s\d{1,2}(?:e\d{1,3})?", re.I)
 _YEAR_RE = re.compile(r"(?<![\w(\[])(?<!\d-)((?:19|20)\d{2})(?![\w)\]]|-\d)")
 _WRAPPED_YEAR_RE = re.compile(r"[(\[](?:19|20)\d{2}[)\]]")
 
-_SEASON_EPISODE_RE = re.compile(
-    r"\b(?:season\s*|s)(\d{1,2})\s*(?:episode|ep|e)\s*(\d{1,3})\b", re.I
-)
+_SEASON_EPISODE_RE = re.compile(r"\b(?:season\s*|s)(\d{1,2})\s*(?:episode|ep|e)\s*(\d{1,3})\b", re.I)
 _SEASON_ONLY_RE = re.compile(r"\b(?:season\s*|s)(\d{1,2})\b", re.I)
 _EPISODE_ONLY_RE = re.compile(r"\b(?:(?:episode|ep)\s*|e)(\d{1,3})\b", re.I)
 
@@ -463,7 +386,7 @@ def pretty_name(name):
     hits = [] if _WRAPPED_YEAR_RE.search(text) else list(_YEAR_RE.finditer(text))
     if hits:
         last = hits[-1]
-        lone_title = len(hits) == 1 and not text[:last.start()].strip()
+        lone_title = len(hits) == 1 and not text[: last.start()].strip()
         if not lone_title:
             text = f"{text[:last.start()]}({last.group(1)}){text[last.end():]}"
     return text
@@ -494,11 +417,7 @@ async def get_shortlink(chat_id, link, client=None):
         if client and LOG_CHANNEL:
             try:
                 await client.send_message(
-                    LOG_CHANNEL,
-                    f"⚠️ **Shortener Warning**\n"
-                    f"Provider: `{shortener_name}`\n"
-                    f"Error: `{error_msg}`\n"
-                    f"Chat ID: `{chat_id}`"
+                    LOG_CHANNEL, f"⚠️ **Shortener Warning**\n" f"Provider: `{shortener_name}`\n" f"Error: `{error_msg}`\n" f"Chat ID: `{chat_id}`"
                 )
             except Exception as notify_error:
                 logger.error("Failed to send admin notification: %s", notify_error)

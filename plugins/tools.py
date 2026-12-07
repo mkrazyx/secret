@@ -42,28 +42,26 @@ async def connect_disconnect(client, message):
         return
     temp.GROUP_ACCESS[chat.id] = connect
     title, note = (
-        ("✅ Group Connected", "🤖 The bot is now active in this group") if connect
-        else ("🔌 Group Disconnected", "🔇 The bot is now silent in this group")
+        ("✅ Group Connected", "🤖 The bot is now active in this group") if connect else ("🔌 Group Disconnected", "🔇 The bot is now silent in this group")
     )
-    await message.reply(
-        f"<b>{title}\n━━━━━━━━━━━━━━\n💬 Group: {escape(str(chat.title))}</b>\n"
-        f"{field('🆔 ID', chat.id)}\n<b>{note}</b>"
-    )
+    await message.reply(f"<b>{title}\n━━━━━━━━━━━━━━\n💬 Group: {escape(str(chat.title))}</b>\n" f"{field('🆔 ID', chat.id)}\n<b>{note}</b>")
 
 def get_settings_keyboard(settings: dict):
     spell = bool(settings.get("spell_check", SPELL_CHECK_REPLY))
     short = bool(settings.get("is_shortlink", IS_SHORTLINK))
 
-    return InlineKeyboardMarkup([
+    return InlineKeyboardMarkup(
         [
-            InlineKeyboardButton("Spell Check", callback_data="setgs#spell_check"),
-            InlineKeyboardButton("✔ On" if spell else "✖ Off", callback_data="setgs#spell_check")
-        ],
-        [
-            InlineKeyboardButton("ShortLink", callback_data="setgs#is_shortlink"),
-            InlineKeyboardButton("✔ On" if short else "✖ Off", callback_data="setgs#is_shortlink")
-        ],
-    ])
+            [
+                InlineKeyboardButton("Spell Check", callback_data="setgs#spell_check"),
+                InlineKeyboardButton("✔ On" if spell else "✖ Off", callback_data="setgs#spell_check"),
+            ],
+            [
+                InlineKeyboardButton("ShortLink", callback_data="setgs#is_shortlink"),
+                InlineKeyboardButton("✔ On" if short else "✖ Off", callback_data="setgs#is_shortlink"),
+            ],
+        ]
+    )
 
 def broadcast_text(title, total, stats):
     return (
@@ -75,9 +73,7 @@ def broadcast_text(title, total, stats):
         f"❌ Failed: {stats['Invalid'] + stats['Error']:,}</b>"
     )
 
-@Client.on_message(
-    filters.command("broadcast") & filters.user(ADMINS) & filters.reply & connected_group
-)
+@Client.on_message(filters.command("broadcast") & filters.user(ADMINS) & filters.reply & connected_group)
 async def broadcast_users(bot, message):
     b_msg = message.reply_to_message
     admin_id = message.from_user.id
@@ -85,15 +81,10 @@ async def broadcast_users(bot, message):
 
     BROADCAST_CANCEL.discard(admin_id)
 
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("❌ Cancel Broadcast", callback_data=f"cancel_broadcast#{admin_id}")]
-    ])
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel Broadcast", callback_data=f"cancel_broadcast#{admin_id}")]])
 
     stats = Counter()
-    sts = await message.reply_text(
-        broadcast_text("📢 Broadcast Started", total_users, stats),
-        reply_markup=markup,
-    )
+    sts = await message.reply_text(broadcast_text("📢 Broadcast Started", total_users, stats), reply_markup=markup)
 
     last_edit = time.monotonic()
     users = await db.get_all_users()
@@ -106,18 +97,13 @@ async def broadcast_users(bot, message):
 
         if time.monotonic() - last_edit >= 5:
             last_edit = time.monotonic()
-            await edit_text_safely(
-                sts, broadcast_text("📡 Broadcasting...", total_users, stats), reply_markup=markup
-            )
+            await edit_text_safely(sts, broadcast_text("📡 Broadcasting...", total_users, stats), reply_markup=markup)
         await asyncio.sleep(0.05)
 
     cancelled = admin_id in BROADCAST_CANCEL
     BROADCAST_CANCEL.discard(admin_id)
 
-    await edit_text_safely(
-        sts,
-        broadcast_text("🛑 Broadcast Cancelled" if cancelled else "✅ Broadcast Completed", total_users, stats),
-    )
+    await edit_text_safely(sts, broadcast_text("🛑 Broadcast Cancelled" if cancelled else "✅ Broadcast Completed", total_users, stats))
 
 @Client.on_callback_query(filters.regex(r"^cancel_broadcast#"))
 async def cancel_broadcast(bot, query):
@@ -142,10 +128,7 @@ async def get_stats(bot, message):
     chats = await db.total_chat_count()
     used = await db.get_db_size()
     free_percent = max(0, DB_STORAGE_LIMIT - used) * 100 / DB_STORAGE_LIMIT
-    await message.reply(
-        f"<b>🗃 Fɪʟᴇs: {files:,} | 👤 Usᴇʀs: {users:,}\n"
-        f"🗨 Cʜᴀᴛs: {chats:,} | 💾 Sᴛᴏʀᴀɢᴇ: {free_percent:.0f}% Fʀᴇᴇ</b>"
-    )
+    await message.reply(f"<b>🗃 Fɪʟᴇs: {files:,} | 👤 Usᴇʀs: {users:,}\n" f"🗨 Cʜᴀᴛs: {chats:,} | 💾 Sᴛᴏʀᴀɢᴇ: {free_percent:.0f}% Fʀᴇᴇ</b>")
 
 @Client.on_message(filters.command("ban") & filters.user(ADMINS) & connected_group)
 async def ban_user(bot, message):
@@ -193,11 +176,7 @@ async def unban_user(bot, message):
         return await message.reply(f"<b>⚠️ {user_link(user.id, user.first_name)} is not banned</b>")
 
     await db.remove_ban(user.id)
-    await message.reply(
-        "<b>✅ User Unbanned\n━━━━━━━━━━━━━━\n"
-        f"👤 Name: {user_link(user.id, user.first_name)}</b>\n"
-        f"{field('🆔 ID', user.id)}"
-    )
+    await message.reply("<b>✅ User Unbanned\n━━━━━━━━━━━━━━\n" f"👤 Name: {user_link(user.id, user.first_name)}</b>\n" f"{field('🆔 ID', user.id)}")
 
 async def reply_list_or_file(message, text, plain_lines, filename, caption, max_items):
     if len(plain_lines) <= max_items:
@@ -275,9 +254,7 @@ async def deletemultiplefiles(bot, message):
     parts = message.text.split(None, 1)
     keyword = parts[1].strip() if len(parts) > 1 else ""
     if not normalize(keyword):
-        return await message.reply_text(
-            "<b>⚠️ Give me a keyword along with the command\n\nExample:</b> <code>/deletefiles avatar 2009</code>"
-        )
+        return await message.reply_text("<b>⚠️ Give me a keyword along with the command\n\nExample:</b> <code>/deletefiles avatar 2009</code>")
 
     status = await message.reply_text(field("⏳ Searching Files", keyword))
     total = await count_bad_files(keyword)
@@ -289,10 +266,12 @@ async def deletemultiplefiles(bot, message):
     await edit_text_safely(
         status,
         field(f"🗂 {total:,} Files Found", keyword),
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🛃 Delete Files!", callback_data=f"killfilesdq#{token}")],
-            [InlineKeyboardButton("💢 Cancel 💢", callback_data="close_data")],
-        ]),
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("🛃 Delete Files!", callback_data=f"killfilesdq#{token}")],
+                [InlineKeyboardButton("💢 Cancel 💢", callback_data="close_data")],
+            ]
+        ),
     )
 
 @Client.on_callback_query(filters.regex(r"^killfilesdq#"))
@@ -312,8 +291,7 @@ async def deletefiles_confirm(bot, query):
     except Exception:
         logging.getLogger(__name__).exception("Deleting files for %r failed", keyword)
         return await edit_text_safely(
-            query.message,
-            "<b>❌ Deleting Failed\n\nCheck</b> <code>/logs</code><b>, then run</b> <code>/deletefiles</code> <b>again</b>",
+            query.message, "<b>❌ Deleting Failed\n\nCheck</b> <code>/logs</code><b>, then run</b> <code>/deletefiles</code> <b>again</b>"
         )
     await edit_text_safely(query.message, field(f"✅ Deleted {deleted:,} Files", keyword))
 
@@ -373,20 +351,14 @@ async def update_shortlink(bot, message):
     try:
         _, shortlink_url, api = message.text.split(None, 2)
     except ValueError:
-        return await message.reply_text(
-            f"<b>❌ Wrong Format\n\nExample:</b> <code>/{command} {example} YOUR_API</code>"
-        )
+        return await message.reply_text(f"<b>❌ Wrong Format\n\nExample:</b> <code>/{command} {example} YOUR_API</code>")
 
     shortlink_url = re.sub(r"[:/]", "", re.sub(r"https?://?", "", shortlink_url))
     api = api.strip()
     await save_group_settings(message.chat.id, site_key, shortlink_url)
     await save_group_settings(message.chat.id, api_key, api)
     await save_group_settings(message.chat.id, "is_shortlink", True)
-    reply = await message.reply_text(
-        f"<b>{title}\n━━━━━━━━━━━━━━</b>\n"
-        f"{field('🗃 Site', shortlink_url)}\n"
-        f"{field('🔐 API', api)}"
-    )
+    reply = await message.reply_text(f"<b>{title}\n━━━━━━━━━━━━━━</b>\n" f"{field('🗃 Site', shortlink_url)}\n" f"{field('🔐 API', api)}")
     await asyncio.sleep(10)
     await reply.delete()
 
@@ -414,11 +386,7 @@ async def view_shorteners(bot, message):
         return await message.reply_text("<b>⚠️ Connect this group first with</b> <code>/connect</code>")
     settings = await get_settings(message.chat.id)
 
-    sent_message = await message.reply_text(
-        shorteners_text(settings),
-        reply_markup=shorteners_keyboard(),
-        parse_mode=enums.ParseMode.HTML,
-    )
+    sent_message = await message.reply_text(shorteners_text(settings), reply_markup=shorteners_keyboard(), parse_mode=enums.ParseMode.HTML)
 
     await asyncio.sleep(SHORTENERS_VISIBLE_SECONDS)
     try:
@@ -458,11 +426,7 @@ async def swap_shorteners(client, callback):
 
     settings = await get_settings(chat.id)
     try:
-        await callback.message.edit_text(
-            shorteners_text(settings),
-            reply_markup=shorteners_keyboard(),
-            parse_mode=enums.ParseMode.HTML,
-        )
+        await callback.message.edit_text(shorteners_text(settings), reply_markup=shorteners_keyboard(), parse_mode=enums.ParseMode.HTML)
     except MessageNotModified:
         pass
     await callback.answer("♻️ Primary and backup switched")
@@ -478,10 +442,12 @@ async def log_file(bot, message):
 async def delete_all_index(bot, message):
     await message.reply_text(
         "<b>⚠️ Delete All Indexed Files?\n\nEvery file will be removed from the database and this cannot be undone</b>",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="🛃 Delete Files!", callback_data="clear_index")],
-            [InlineKeyboardButton(text="💢 Cancel 💢", callback_data="close_data")],
-        ]),
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(text="🛃 Delete Files!", callback_data="clear_index")],
+                [InlineKeyboardButton(text="💢 Cancel 💢", callback_data="close_data")],
+            ]
+        ),
         quote=True,
     )
 
@@ -496,9 +462,6 @@ async def delete_all_index_confirm(bot, callback):
 
 @Client.on_message(filters.command("restart") & filters.user(ADMINS))
 async def stop_button(bot, message):
-    await bot.send_message(
-        chat_id=message.chat.id,
-        text="<b>🔄 Bot Is Restarting...</b>",
-    )
+    await bot.send_message(chat_id=message.chat.id, text="<b>🔄 Bot Is Restarting...</b>")
     await db.set_restart_flag()
     os.execl(sys.executable, sys.executable, *sys.argv)

@@ -23,21 +23,42 @@ USER_COOLDOWN = {}
 def tutorial_url():
     return TUTORIAL if TUTORIAL.startswith("http") else f"https://telegram.me/{TUTORIAL}"
 
-TUTORIAL_BUTTON = InlineKeyboardButton(
-    "❓ How To Download ❓",
-    url=tutorial_url()
-)
+TUTORIAL_BUTTON = InlineKeyboardButton("❓ How To Download ❓", url=tutorial_url())
 
 EXPIRED = '♻ Link Expired, Please Request in Group Again!'
 ALRT_TXT = '🔒 This option belongs to another user. '
 REMOVES = [
-    "in", "series", "4k", "kdrama", "ott",
-    "movies", "webseries", "language", "hd", "hollywood",
-    "and", "bollywood", "dub", "anime",
-    "dubbed", "file", "download", "movie", "film",
-    "netflix", "link", "subtitles", "dubbing",
-    "full movie", "korean drama", "web series", "k drama",
-    "tv series", "television series", "tv show", "with subtitles"
+    "in",
+    "series",
+    "4k",
+    "kdrama",
+    "ott",
+    "movies",
+    "webseries",
+    "language",
+    "hd",
+    "hollywood",
+    "and",
+    "bollywood",
+    "dub",
+    "anime",
+    "dubbed",
+    "file",
+    "download",
+    "movie",
+    "film",
+    "netflix",
+    "link",
+    "subtitles",
+    "dubbing",
+    "full movie",
+    "korean drama",
+    "web series",
+    "k drama",
+    "tv series",
+    "television series",
+    "tv show",
+    "with subtitles",
 ]
 
 def remove_words(text):
@@ -64,79 +85,40 @@ async def get_result_buttons(chat_id, req_user_id, cache_id, offset, total_resul
     btn = []
 
     if offset > 0:
-        btn.append(
-            InlineKeyboardButton(
-                "⏪ Back",
-                callback_data=f"next_{cache_id}_{offset - PAGE_SIZE}_{req_user_id}"
-            )
-        )
+        btn.append(InlineKeyboardButton("⏪ Back", callback_data=f"next_{cache_id}_{offset - PAGE_SIZE}_{req_user_id}"))
 
-    btn.append(
-        InlineKeyboardButton(
-            f"📓 Page {current_page} / {total_pages}",
-            callback_data="pages"
-        )
-    )
+    btn.append(InlineKeyboardButton(f"📓 Page {current_page} / {total_pages}", callback_data="pages"))
 
     if offset + PAGE_SIZE < total_results:
-        btn.append(
-            InlineKeyboardButton(
-                "Next ⏩",
-                callback_data=f"next_{cache_id}_{offset + PAGE_SIZE}_{req_user_id}"
-            )
-        )
+        btn.append(InlineKeyboardButton("Next ⏩", callback_data=f"next_{cache_id}_{offset + PAGE_SIZE}_{req_user_id}"))
 
     settings = await get_settings(chat_id)
 
     if settings.get("is_shortlink", IS_SHORTLINK):
-        return [
-            btn,
-            [
-                TUTORIAL_BUTTON
-            ]
-        ]
+        return [btn, [TUTORIAL_BUTTON]]
 
     return [btn]
 
-def file_title(file):
-    return " ".join(word for word in (file.file_name or "").split() if not word.startswith(("www.", "@")))
-
 def build_results_caption(chat_id, search, files):
-    cap = (
-        f"<b>🔆 Results For ➔ ‛{escape(search)}’👇\n\n"
-        f"🎬 Select Your Pick ↡\n\n"
-    )
+    cap = f"<b>🔆 Results For ➔ ‛{escape(search)}’👇\n\n" f"🎬 Select Your Pick ↡\n\n"
 
     for file in files:
-        title = file_title(file)
         cap += (
             f"🍿 <a href=\"https://telegram.me/{temp.U_NAME}"
             f"?start=qlIpa_{chat_id}_{file.file_id}\">"
-            f"[{get_size(file.file_size)}] {escape(title)}</a>\n\n"
+            f"[{get_size(file.file_size)}] {escape(file.file_name)}</a>\n\n"
         )
 
     cap += "</b>"
     return cap
 
 async def store_file_links(chat_id, files):
-    await db.set_cache_many(
-        [(f"file:{chat_id}:{file.file_id}", {"chat_id": chat_id}) for file in files],
-        ttl=660,
-    )
+    await db.set_cache_many([(f"file:{chat_id}:{file.file_id}", {"chat_id": chat_id}) for file in files], ttl=660)
 
 async def store_pagination(key, search):
-    await db.set_cache(
-        f"pagination:{key}",
-        {"search": search},
-        ttl=660,
-    )
+    await db.set_cache(f"pagination:{key}", {"search": search}, ttl=660)
 
-@Client.on_message(
-    filters.group
-    & filters.text
-    & filters.incoming
-    & ~filters.regex(r"^/")
-)
+@Client.on_message(filters.group & filters.text & filters.incoming & ~filters.regex(r"^/"))
 async def give_filter(client, message):
 
     try:
@@ -182,19 +164,12 @@ async def next_page(bot, query):
         if not files:
             return await query.answer(EXPIRED, show_alert=True)
 
-        buttons = await get_result_buttons(
-            query.message.chat.id, req, key, offset, total
-        )
+        buttons = await get_result_buttons(query.message.chat.id, req, key, offset, total)
         await store_file_links(query.message.chat.id, files)
         cap = build_results_caption(query.message.chat.id, search, files)
 
         try:
-            await query.message.edit_text(
-                cap,
-                reply_markup=InlineKeyboardMarkup(buttons),
-                disable_web_page_preview=True,
-                parse_mode=enums.ParseMode.HTML,
-            )
+            await query.message.edit_text(cap, reply_markup=InlineKeyboardMarkup(buttons), disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML)
             await query.answer()
         except MessageNotModified:
             await query.answer()
@@ -264,39 +239,18 @@ async def cb_handler(client, query):
 async def auto_filter(client, msg, spoll=False):
     if not spoll:
         message = msg
-        if (
-            re.match(r"[,!.\U0001F900-\U000E007F]", message.text)
-            or len(message.text) >= 100
-        ):
+        if re.match(r"[,!.\U0001F900-\U000E007F]", message.text) or len(message.text) >= 100:
             return
 
         search = remove_words(message.text.lower())
-        search = re.sub(
-            r"\b(complete|combined|all\s*episodes?|full\s*episodes?)\b",
-            "com",
-            search,
-            flags=re.IGNORECASE,
-        )
+        search = re.sub(r"\b(complete|combined|all\s*episodes?|full\s*episodes?)\b", "com", search, flags=re.IGNORECASE)
         search = re.sub(r"[-:–]+", " ", search)
         search = re.sub(r"\s+", " ", search).strip()
-        search = re.sub(
-            r"(?:(?:session|season)\s?)(\d+)",
-            lambda x: f"s{x.group(1).zfill(2)}",
-            search,
-            flags=re.IGNORECASE,
-        )
-        search = re.sub(
-            r"so(\d+)",
-            lambda x: f"s{x.group(1).zfill(2)}",
-            search,
-            flags=re.IGNORECASE,
-        )
+        search = re.sub(r"(?:(?:session|season)\s?)(\d+)", lambda x: f"s{x.group(1).zfill(2)}", search, flags=re.IGNORECASE)
+        search = re.sub(r"so(\d+)", lambda x: f"s{x.group(1).zfill(2)}", search, flags=re.IGNORECASE)
 
         if not search.strip():
-            k = await message.reply_text(
-                NO_RESULTS,
-                disable_web_page_preview=True
-            )
+            k = await message.reply_text(NO_RESULTS, disable_web_page_preview=True)
             delete_later(k, 60)
             delete_later(message)
             return
@@ -321,24 +275,16 @@ async def auto_filter(client, msg, spoll=False):
     key = f"{message.chat.id}-{message.id}"
     req = message.from_user.id if message.from_user else 0
     await store_pagination(key, search)
-    buttons = await get_result_buttons(
-        message.chat.id, req, key, 0, total_results
-    )
+    buttons = await get_result_buttons(message.chat.id, req, key, 0, total_results)
     await store_file_links(message.chat.id, files)
     cap = build_results_caption(message.chat.id, search, files)
 
-    result = await message.reply_text(
-        cap,
-        reply_markup=InlineKeyboardMarkup(buttons),
-        disable_web_page_preview=True,
-        parse_mode=enums.ParseMode.HTML,
-    )
+    result = await message.reply_text(cap, reply_markup=InlineKeyboardMarkup(buttons), disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML)
     delete_later(result)
     delete_later(message)
 
 JUNK_RE = re.compile(
-    r"\b(imdb|wikipedia|reviews|full|all|episodes?|film|movie|tv\s*series|television\s*series|web\s*series|tv\s*show|show|series)\b",
-    re.IGNORECASE,
+    r"\b(imdb|wikipedia|reviews|full|all|episodes?|film|movie|tv\s*series|television\s*series|web\s*series|tv\s*show|show|series)\b", re.IGNORECASE
 )
 WATCH_RE = re.compile(r"watch\s+([a-zA-Z0-9_\s\-\(\)]+)", re.IGNORECASE)
 
@@ -366,36 +312,27 @@ async def advantage_spell_chok(client, msg):
         delete_later(msg)
         return
 
+    if len(SPELL_CHECK) > 500:
+        SPELL_CHECK.pop(next(iter(SPELL_CHECK)))
     SPELL_CHECK[msg.id] = movielist
     btn = [[InlineKeyboardButton(text=movie, callback_data=f"spolling#{user_id}#{idx}")] for idx, movie in enumerate(movielist)]
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{user_id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
     delete_later(msg)
-    asyncio.create_task(expire_spell_check(k, msg.id))
-
-async def expire_spell_check(k, msg_id):
-    await asyncio.sleep(60)
-    try:
-        await k.delete()
-    except Exception:
-        pass
-    SPELL_CHECK.pop(msg_id, None)
+    delete_later(k, 60)
 
 async def send_file_to_user(client, user_id, file_id):
     files = await get_file_details(file_id)
     if not files:
         return False
     file = files[0]
-    title = file_title(file)
-    caption = CAPTION.format(file_name=escape(title))
+    caption = CAPTION.format(file_name=escape(file.file_name))
 
     await client.send_cached_media(
         chat_id=user_id,
         file_id=file_id,
         caption=caption,
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton('🔆彡⟨ HEROFLiX ⟩彡🔆', url=f'https://telegram.me/{CHNL_LNK}')]
-        ]),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('🔆彡⟨ HEROFLiX ⟩彡🔆', url=f'https://telegram.me/{CHNL_LNK}')]]),
     )
     return True
 
@@ -404,25 +341,17 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     if not files:
         return False
     file = files[0]
-    title = file_title(file)
 
     try:
-        short_url = await get_shortlink(
-            chat_id,
-            f"https://telegram.me/{temp.U_NAME}?start=qIlpa_{chat_id}_{file_id}",
-            client=client,
-        )
+        short_url = await get_shortlink(chat_id, f"https://telegram.me/{temp.U_NAME}?start=qIlpa_{chat_id}_{file_id}", client=client)
     except Exception:
         logger.exception("Shortlink generation failed for %s", file_id)
         return None
 
     msg = await client.send_message(
         chat_id=user_id,
-        text=f'<b>🔆 [ {get_size(file.file_size)} ] <a href="https://telegram.me/{CHNL_LNK}">{escape(title)}</a>\n\n📥 Download Link↓\n{short_url}</b>',
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("♻️ Download Link ♻️", url=short_url)],
-            [TUTORIAL_BUTTON],
-        ]),
+        text=f'<b>🔆 [ {get_size(file.file_size)} ] <a href="https://telegram.me/{CHNL_LNK}">{escape(file.file_name)}</a>\n\n📥 Download Link↓\n{short_url}</b>',
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Download Link ♻️", url=short_url)], [TUTORIAL_BUTTON]]),
         parse_mode=enums.ParseMode.HTML,
     )
     delete_later(msg)
@@ -435,31 +364,19 @@ async def start(client, message):
         if not await is_group_connected(message.chat.id):
             return
 
-        buttons = [[
-            TUTORIAL_BUTTON
-        ]]
+        buttons = [[TUTORIAL_BUTTON]]
 
-        return await message.reply(
-            START_TXT,
-            reply_markup=InlineKeyboardMarkup(buttons),
-            disable_web_page_preview=True,
-        )
+        return await message.reply(START_TXT, reply_markup=InlineKeyboardMarkup(buttons), disable_web_page_preview=True)
 
     if not message.from_user:
         return
 
     ban_status = await db.get_ban_status(message.from_user.id)
     if ban_status.get("is_banned"):
-        return await message.reply_text(
-            "<b>🚫 You are banned from using this bot\n"
-            f'📝 Reason: {escape(str(ban_status.get("ban_reason", "No Reason")))}</b>'
-        )
+        return await message.reply_text("<b>🚫 You are banned from using this bot\n" f'📝 Reason: {escape(str(ban_status.get("ban_reason", "No Reason")))}</b>')
 
     if not await db.is_user_exist(message.from_user.id):
-        await db.add_user(
-            message.from_user.id,
-            message.from_user.first_name
-        )
+        await db.add_user(message.from_user.id, message.from_user.first_name)
         user = message.from_user
         profile = f"https://t.me/{user.username}" if user.username else f"tg://user?id={user.id}"
         try:
@@ -474,34 +391,14 @@ async def start(client, message):
 
     start_buttons = [
         [
-            InlineKeyboardButton(
-                "🌟 Paid (No Ads)",
-                url="https://telegram.me/HeroFlixx/49"
-            ),
-            InlineKeyboardButton(
-                "🍿 Free (With Ads)",
-                url="https://telegram.me/addlist/X5k2lnJLIGAyZjQ1"
-            )
+            InlineKeyboardButton("🌟 Paid (No Ads)", url="https://telegram.me/HeroFlixx/49"),
+            InlineKeyboardButton("🍿 Free (With Ads)", url="https://telegram.me/addlist/X5k2lnJLIGAyZjQ1"),
         ],
-        [
-            InlineKeyboardButton(
-                "👤 Admin",
-                url=f"https://telegram.me/{SUPPORT_CHAT}"
-            ),
-            InlineKeyboardButton(
-                "⚜ Updates",
-                url=FORCE
-            )
-        ]
+        [InlineKeyboardButton("👤 Admin", url=f"https://telegram.me/{SUPPORT_CHAT}"), InlineKeyboardButton("⚜ Updates", url=FORCE)],
     ]
 
     if len(message.command) != 2:
-        return await message.reply_photo(
-            photo=PICS,
-            caption=START_TXT,
-            reply_markup=InlineKeyboardMarkup(start_buttons),
-            parse_mode=enums.ParseMode.HTML,
-        )
+        return await message.reply_photo(photo=PICS, caption=START_TXT, reply_markup=InlineKeyboardMarkup(start_buttons), parse_mode=enums.ParseMode.HTML)
 
     data = message.command[1]
 
@@ -511,20 +408,14 @@ async def start(client, message):
         return await client.send_message(
             message.from_user.id,
             "<b>🔆 First Join Our Main Channel &amp; Click Try Again ♻</b>",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🏮 Main Channel ⟨Click Here⟩ 🏮", url=FORCE)],
-                [InlineKeyboardButton("🔄 Try Again", url=retry)],
-            ]),
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🏮 Main Channel ⟨Click Here⟩ 🏮", url=FORCE)], [InlineKeyboardButton("🔄 Try Again", url=retry)]]
+            ),
             parse_mode=enums.ParseMode.HTML,
         )
 
     if data in {"subscribe", "error", "okay", "help"}:
-        return await message.reply_photo(
-            photo=PICS,
-            caption=START_TXT,
-            reply_markup=InlineKeyboardMarkup(start_buttons),
-            parse_mode=enums.ParseMode.HTML,
-        )
+        return await message.reply_photo(photo=PICS, caption=START_TXT, reply_markup=InlineKeyboardMarkup(start_buttons), parse_mode=enums.ParseMode.HTML)
 
     parts = data.split("_", 2)
     if len(parts) != 3 or parts[0] not in ("qlIpa", "qIlpa"):
@@ -534,9 +425,7 @@ async def start(client, message):
     cache = await db.get_cache(f"file:{payload_chat_id}:{file_id}")
     chat_id = cache.get("chat_id") if cache else None
     if chat_id is None:
-        return await message.reply_text(
-            "<b>⌛ Link Expired, Search Again in Group!</b>"
-        )
+        return await message.reply_text("<b>⌛ Link Expired, Search Again in Group!</b>")
 
     if pre == "qIlpa":
         if not await send_file_to_user(client, message.from_user.id, file_id):
@@ -546,32 +435,18 @@ async def start(client, message):
     settings = await get_settings(chat_id)
 
     if settings.get("is_shortlink", IS_SHORTLINK):
-        result = await send_shortlink_page(
-            client,
-            message.from_user.id,
-            file_id,
-            chat_id
-        )
+        result = await send_shortlink_page(client, message.from_user.id, file_id, chat_id)
 
         if result is None:
             return await message.reply(
-                "<b>❌ Link generation failed. Please try again later.\n\n"
-                "🌟 Buy Premium for ad-free, uninterrupted service!</b>",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💎 Click Here To Buy Premium", url="https://t.me/HeroFlixx/49")]
-                ]),
+                "<b>❌ Link generation failed. Please try again later.\n\n" "🌟 Buy Premium for ad-free, uninterrupted service!</b>",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Click Here To Buy Premium", url="https://t.me/HeroFlixx/49")]]),
             )
 
         if result is False:
-            return await message.reply(
-                "<b>❌ No such file exists</b>"
-            )
+            return await message.reply("<b>❌ No such file exists</b>")
 
         return
 
-    if not await send_file_to_user(
-        client,
-        message.from_user.id,
-        file_id
-    ):
+    if not await send_file_to_user(client, message.from_user.id, file_id):
         await message.reply("<b>❌ No such file exists</b>")

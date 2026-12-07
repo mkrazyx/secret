@@ -12,12 +12,10 @@ from utils import close_http_session, db, delete_later, temp
 
 console = logging.StreamHandler(sys.stdout)
 console.setLevel(logging.INFO)
-console.setFormatter(logging.Formatter(
-    "%(asctime)s - %(lineno)d - %(name)s - %(module)s - %(levelname)s - %(message)s", "%I:%M:%S %p"))
+console.setFormatter(logging.Formatter("%(asctime)s - %(lineno)d - %(name)s - %(module)s - %(levelname)s - %(message)s", "%I:%M:%S %p"))
 errors_file = logging.FileHandler("TelegramBot.log", "w")
 errors_file.setLevel(logging.ERROR)
-errors_file.setFormatter(logging.Formatter(
-    "[%(asctime)s:%(name)s:%(lineno)d:%(levelname)s] %(message)s", "%m/%d/%Y %I:%M:%S %p"))
+errors_file.setFormatter(logging.Formatter("[%(asctime)s:%(name)s:%(lineno)d:%(levelname)s] %(message)s", "%m/%d/%Y %I:%M:%S %p"))
 logging.basicConfig(level=logging.INFO, handlers=[console, errors_file], force=True)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
 
@@ -27,15 +25,7 @@ async def health(request):
 class Bot(Client):
 
     def __init__(self):
-        super().__init__(
-            name=SESSION,
-            api_id=API_ID,
-            api_hash=API_HASH,
-            bot_token=BOT_TOKEN,
-            workers=20,
-            plugins={"root": "plugins"},
-            sleep_threshold=5,
-        )
+        super().__init__(name=SESSION, api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN, workers=20, plugins={"root": "plugins"}, sleep_threshold=5)
 
     async def start(self):
         await db.ensure_cache_indexes()

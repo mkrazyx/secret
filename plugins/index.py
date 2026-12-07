@@ -44,10 +44,7 @@ def normalize(text: str) -> list:
     text = re.sub(r"\s+", " ", text).strip()
     return text.split()
 
-LANG_CODES = {
-    "eng": "english", "hin": "hindi", "tam": "tamil", "tel": "telugu",
-    "kan": "kannada", "mal": "malayalam", "kor": "korean",
-}
+LANG_CODES = {"eng": "english", "hin": "hindi", "tam": "tamil", "tel": "telugu", "kan": "kannada", "mal": "malayalam", "kor": "korean"}
 
 async def normalize_for_search(text: str) -> str:
     cleaned = fix_episodes(" ".join(normalize(str(text or ""))))
@@ -74,23 +71,14 @@ async def save_file(media):
     original_name = str(media.file_name or "")
     source_text = original_name
 
-    if (
-        getattr(media, "chat_id", None) == CAPTION_INDEX_CHANNEL
-        and getattr(media, "caption", None)
-    ):
+    if getattr(media, "chat_id", None) == CAPTION_INDEX_CHANNEL and getattr(media, "caption", None):
         source_text = media.caption
 
     source_text = str(source_text)[:1000]
     normalized_name = await index_name(source_text)
 
     try:
-        file = Media(
-            file_id=file_id,
-            file_name=normalized_name,
-            file_size=media.file_size,
-            file_type=media.file_type,
-            mime_type=media.mime_type,
-        )
+        file = Media(file_id=file_id, file_name=normalized_name, file_size=media.file_size, file_type=media.file_type, mime_type=media.mime_type)
         await file.commit()
     except ValidationError:
         logger.exception("Validation error while saving file")
@@ -98,10 +86,7 @@ async def save_file(media):
     except DuplicateKeyError:
         if getattr(media, "chat_id", None) == CAPTION_INDEX_CHANNEL and getattr(media, "caption", None):
             try:
-                await Media.collection.update_one(
-                    {"_id": file_id},
-                    {"$set": {"file_name": normalized_name}},
-                )
+                await Media.collection.update_one({"_id": file_id}, {"$set": {"file_name": normalized_name}})
                 logger.info("%s updated using caption indexing", original_name)
                 return True, 1
             except Exception:
@@ -148,34 +133,14 @@ async def _search_db(query, offset=0):
     if not words:
         return [], "", 0
 
-    strict_conditions = [
-        {
-            "file_name": {
-                "$regex": rf"\b{re.escape(word)}\b",
-                "$options": "i",
-            }
-        }
-        for word in words
-    ]
+    strict_conditions = [{"file_name": {"$regex": rf"\b{re.escape(word)}\b", "$options": "i"}} for word in words]
     strict_filter = {"$and": strict_conditions}
 
-    fuzzy_conditions = [
-        {
-            "file_name": {
-                "$regex": re.escape(word),
-                "$options": "i",
-            }
-        }
-        for word in words
-    ]
-    fuzzy_filter = {
-        "$and": fuzzy_conditions,
-        "$nor": [{"$and": strict_conditions}],
-    }
+    fuzzy_conditions = [{"file_name": {"$regex": re.escape(word), "$options": "i"}} for word in words]
+    fuzzy_filter = {"$and": fuzzy_conditions, "$nor": [{"$and": strict_conditions}]}
 
     strict_total, total_results = await asyncio.gather(
-        Media.collection.count_documents(strict_filter),
-        Media.collection.count_documents({"$and": fuzzy_conditions}),
+        Media.collection.count_documents(strict_filter), Media.collection.count_documents({"$and": fuzzy_conditions})
     )
 
     if total_results == 0 or offset >= total_results:
@@ -237,15 +202,7 @@ def encode_file_ref(file_ref: bytes) -> str:
 
 def unpack_new_file_id(new_file_id):
     decoded = FileId.decode(new_file_id)
-    file_id = encode_file_id(
-        pack(
-            "<iiqq",
-            int(decoded.file_type),
-            decoded.dc_id,
-            decoded.media_id,
-            decoded.access_hash,
-        )
-    )
+    file_id = encode_file_id(pack("<iiqq", int(decoded.file_type), decoded.dc_id, decoded.media_id, decoded.access_hash))
     file_ref = encode_file_ref(decoded.file_reference)
     return file_id, file_ref
 
@@ -277,14 +234,7 @@ async def get_index_state():
     return await index_state_col.find_one({"_id": "active_index"})
 
 async def save_index_state(chat_id, lst_msg_id, current, total_files, duplicate, deleted, access_hash=None):
-    state = {
-        "chat_id": chat_id,
-        "lst_msg_id": lst_msg_id,
-        "current": current,
-        "total_files": total_files,
-        "duplicate": duplicate,
-        "deleted": deleted,
-    }
+    state = {"chat_id": chat_id, "lst_msg_id": lst_msg_id, "current": current, "total_files": total_files, "duplicate": duplicate, "deleted": deleted}
     if access_hash:
         state["access_hash"] = access_hash
     await index_state_col.update_one({"_id": "active_index"}, {"$set": state}, upsert=True)
@@ -347,7 +297,7 @@ async def index_files(bot, query):
             f"🗃 Saved: {temp.SAVED:,}\n"
             f"♻️ Duplicates: {temp.DUP:,}\n"
             f"🗑 Deleted: {temp.DEL:,}",
-            show_alert=True
+            show_alert=True,
         )
 
     try:
@@ -362,9 +312,8 @@ async def index_files(bot, query):
     await msg.edit(
         "<b>⏳ Starting Indexing...</b>",
         reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
-             [InlineKeyboardButton('❌ Cancel ❌', callback_data='index_cancel')]]
-        )
+            [[InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')], [InlineKeyboardButton('❌ Cancel ❌', callback_data='index_cancel')]]
+        ),
     )
     try:
         chat = int(chat)
@@ -374,9 +323,7 @@ async def index_files(bot, query):
 
 INDEX_LINK_RE = re.compile(r"^(https?://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|(?!c/)[a-zA-Z_0-9]+)/(\d+)$")
 
-@Client.on_message(
-    (filters.forwarded | (filters.regex(INDEX_LINK_RE) & filters.text)) & filters.private & filters.incoming
-)
+@Client.on_message((filters.forwarded | (filters.regex(INDEX_LINK_RE) & filters.text)) & filters.private & filters.incoming)
 async def send_for_index(bot, message):
     if message.from_user.id not in ADMINS:
         return
@@ -398,9 +345,7 @@ async def send_for_index(bot, message):
     try:
         await bot.get_chat(chat_id)
     except ChannelInvalid:
-        return await message.reply(
-            "<b>🔒 This channel is private. Make me an admin there to index its files</b>"
-        )
+        return await message.reply("<b>🔒 This channel is private. Make me an admin there to index its files</b>")
     except (UsernameInvalid, UsernameNotModified):
         return await message.reply("<b>❌ Invalid link specified</b>")
     except Exception as e:
@@ -411,31 +356,22 @@ async def send_for_index(bot, message):
         k = await bot.get_messages(chat_id, last_msg_id)
     except Exception as e:
         logger.error("Could not read channel %s: %s", chat_id, e)
-        return await message.reply(
-            "<b>🔒 Make sure I am an admin in the channel if it is private</b>"
-        )
+        return await message.reply("<b>🔒 Make sure I am an admin in the channel if it is private</b>")
 
     if k.empty:
-        return await message.reply(
-            "<b>⚠️ This may be a group and I am not an admin of it</b>"
-        )
-    buttons = [[
-        InlineKeyboardButton(
-            '✅ Accept',
-            callback_data=f'index#accept#{chat_id}#{last_msg_id}'
-        ),
-        InlineKeyboardButton('❌ Reject', callback_data='close_data')
-    ]]
+        return await message.reply("<b>⚠️ This may be a group and I am not an admin of it</b>")
+    buttons = [
+        [
+            InlineKeyboardButton('✅ Accept', callback_data=f'index#accept#{chat_id}#{last_msg_id}'),
+            InlineKeyboardButton('❌ Reject', callback_data='close_data'),
+        ]
+    ]
 
     return await message.reply(
-        "<b>❓ Index This Channel's Files?\n━━━━━━━━━━━━━━</b>\n"
-        f"{field('🆔 Chat', chat_id)}",
-        reply_markup=InlineKeyboardMarkup(buttons)
+        "<b>❓ Index This Channel's Files?\n━━━━━━━━━━━━━━</b>\n" f"{field('🆔 Chat', chat_id)}", reply_markup=InlineKeyboardMarkup(buttons)
     )
 
-SKIP_LINK_RE = re.compile(
-    r"^(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:c/\d+|(?!c/)[a-z_]\w*)(?:/\d+)?/(\d+)/?(?:\?\S*)?$", re.I
-)
+SKIP_LINK_RE = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:c/\d+|(?!c/)[a-z_]\w*)(?:/\d+)?/(\d+)/?(?:\?\S*)?$", re.I)
 
 def parse_skip(value):
     value = value.strip()
@@ -454,10 +390,7 @@ async def set_skip_number(bot, message):
         )
     skip = parse_skip(message.command[1])
     if skip is None:
-        return await message.reply(
-            "<b>❌ Skip should be a message number or a message link\n\nExample:</b>\n"
-            "<code>https://t.me/c/1725696043/624766</code>"
-        )
+        return await message.reply("<b>❌ Skip should be a message number or a message link\n\nExample:</b>\n" "<code>https://t.me/c/1725696043/624766</code>")
     temp.CURRENT = skip
     await message.reply(field("📲 Skip Number Set", skip))
 
@@ -467,9 +400,7 @@ async def iter_index_messages(bot, chat_id, limit, offset=0):
         new_diff = min(200, limit - current)
         if new_diff <= 0:
             return
-        messages = await bot.get_messages(
-            chat_id, list(range(current, current + new_diff + 1))
-        )
+        messages = await bot.get_messages(chat_id, list(range(current, current + new_diff + 1)))
         for message in messages:
             yield message
             current += 1
@@ -531,14 +462,16 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, resume_current=None, res
                     try:
                         await msg.edit_text(
                             text="<b>📊 Indexing In Progress\n━━━━━━━━━━━━━━\n"
-                                 f"📥 Messages Fetched: {current:,}\n"
-                                 f"🗃 Saved: {total_files:,}\n"
-                                 f"♻️ Duplicates: {duplicate:,}\n"
-                                 f"🗑 Deleted: {deleted:,}</b>",
+                            f"📥 Messages Fetched: {current:,}\n"
+                            f"🗃 Saved: {total_files:,}\n"
+                            f"♻️ Duplicates: {duplicate:,}\n"
+                            f"🗑 Deleted: {deleted:,}</b>",
                             reply_markup=InlineKeyboardMarkup(
-                                [[InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
-                                 [InlineKeyboardButton('Cancel', callback_data='index_cancel')]]
-                            )
+                                [
+                                    [InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
+                                    [InlineKeyboardButton('Cancel', callback_data='index_cancel')],
+                                ]
+                            ),
                         )
                     except FloodWait as e:
                         logger.warning(f"FloodWait while updating progress: {e.value} seconds.")
@@ -549,10 +482,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, resume_current=None, res
                     continue
                 elif not message.media:
                     continue
-                elif message.media not in [
-                    enums.MessageMediaType.VIDEO,
-                    enums.MessageMediaType.DOCUMENT
-                ]:
+                elif message.media not in [enums.MessageMediaType.VIDEO, enums.MessageMediaType.DOCUMENT]:
                     continue
 
                 media = getattr(message, message.media.value, None)
@@ -583,7 +513,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, resume_current=None, res
                 "<b>❌ Indexing Stopped\n━━━━━━━━━━━━━━\n"
                 f"📢 Channel: {escape(str(getattr(chat_info, 'title', None) or chat))}\n"
                 f"📊 Processed: {temp.CURRENT:,}\n"
-                f"❗ Error: {escape(error_text)}</b>"
+                f"❗ Error: {escape(error_text)}</b>",
             )
         else:
             temp.CURRENT = 0
@@ -605,7 +535,7 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, resume_current=None, res
                 f"📢 Channel: {escape(str(getattr(chat_info, 'title', None) or chat))}\n"
                 f"🗃 Saved: {total_files:,}\n"
                 f"♻️ Duplicates: {duplicate:,}\n"
-                f"🗑 Deleted Messages: {deleted:,}</b>"
+                f"🗑 Deleted Messages: {deleted:,}</b>",
             )
 
 async def check_pending_index_on_startup(client):
@@ -642,13 +572,13 @@ async def check_pending_index_on_startup(client):
         try:
             msg = await client.send_message(
                 admin_id,
-                "<b>🔄 Resuming Interrupted Indexing\n━━━━━━━━━━━━━━\n"
-                f"📥 Processed: {current:,}\n"
-                f"🗃 Saved: {saved:,}</b>",
+                "<b>🔄 Resuming Interrupted Indexing\n━━━━━━━━━━━━━━\n" f"📥 Processed: {current:,}\n" f"🗃 Saved: {saved:,}</b>",
                 reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
-                     [InlineKeyboardButton('Cancel', callback_data='index_cancel')]]
-                )
+                    [
+                        [InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
+                        [InlineKeyboardButton('Cancel', callback_data='index_cancel')],
+                    ]
+                ),
             )
         except Exception:
             logger.exception("Could not send the resume message to %s", admin_id)
@@ -671,10 +601,7 @@ async def caption_edit_handler(client, message):
         file_id, _ = unpack_new_file_id(media.file_id)
         normalized_name = await index_name(source_text)
 
-        result = await Media.collection.update_one(
-            {"_id": file_id},
-            {"$set": {"file_name": normalized_name}},
-        )
+        result = await Media.collection.update_one({"_id": file_id}, {"$set": {"file_name": normalized_name}})
 
         if result.matched_count:
             logger.info("Caption index updated for %s", file_id)
