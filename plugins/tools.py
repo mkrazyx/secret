@@ -50,18 +50,16 @@ def get_settings_keyboard(settings: dict):
     spell = bool(settings.get("spell_check", SPELL_CHECK_REPLY))
     short = bool(settings.get("is_shortlink", IS_SHORTLINK))
 
-    return InlineKeyboardMarkup(
+    return InlineKeyboardMarkup([
         [
-            [
-                InlineKeyboardButton("Spell Check", callback_data="setgs#spell_check"),
-                InlineKeyboardButton("✔ On" if spell else "✖ Off", callback_data="setgs#spell_check"),
-            ],
-            [
-                InlineKeyboardButton("ShortLink", callback_data="setgs#is_shortlink"),
-                InlineKeyboardButton("✔ On" if short else "✖ Off", callback_data="setgs#is_shortlink"),
-            ],
-        ]
-    )
+            InlineKeyboardButton("Spell Check", callback_data="setgs#spell_check"),
+            InlineKeyboardButton("✔ On" if spell else "✖ Off", callback_data="setgs#spell_check")
+        ],
+        [
+            InlineKeyboardButton("ShortLink", callback_data="setgs#is_shortlink"),
+            InlineKeyboardButton("✔ On" if short else "✖ Off", callback_data="setgs#is_shortlink")
+        ],
+    ])
 
 def broadcast_text(title, total, stats):
     return (
@@ -266,12 +264,10 @@ async def deletemultiplefiles(bot, message):
     await edit_text_safely(
         status,
         field(f"🗂 {total:,} Files Found", keyword),
-        reply_markup=InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("🛃 Delete Files!", callback_data=f"killfilesdq#{token}")],
-                [InlineKeyboardButton("💢 Cancel 💢", callback_data="close_data")],
-            ]
-        ),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🛃 Delete Files!", callback_data=f"killfilesdq#{token}")],
+            [InlineKeyboardButton("💢 Cancel 💢", callback_data="close_data")],
+        ]),
     )
 
 @Client.on_callback_query(filters.regex(r"^killfilesdq#"))
@@ -442,12 +438,10 @@ async def log_file(bot, message):
 async def delete_all_index(bot, message):
     await message.reply_text(
         "<b>⚠️ Delete All Indexed Files?\n\nEvery file will be removed from the database and this cannot be undone</b>",
-        reply_markup=InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton(text="🛃 Delete Files!", callback_data="clear_index")],
-                [InlineKeyboardButton(text="💢 Cancel 💢", callback_data="close_data")],
-            ]
-        ),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(text="🛃 Delete Files!", callback_data="clear_index")],
+            [InlineKeyboardButton(text="💢 Cancel 💢", callback_data="close_data")],
+        ]),
         quote=True,
     )
 

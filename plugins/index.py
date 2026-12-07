@@ -462,16 +462,14 @@ async def index_files_to_db(lst_msg_id, chat, msg, bot, resume_current=None, res
                     try:
                         await msg.edit_text(
                             text="<b>📊 Indexing In Progress\n━━━━━━━━━━━━━━\n"
-                            f"📥 Messages Fetched: {current:,}\n"
-                            f"🗃 Saved: {total_files:,}\n"
-                            f"♻️ Duplicates: {duplicate:,}\n"
-                            f"🗑 Deleted: {deleted:,}</b>",
+                                 f"📥 Messages Fetched: {current:,}\n"
+                                 f"🗃 Saved: {total_files:,}\n"
+                                 f"♻️ Duplicates: {duplicate:,}\n"
+                                 f"🗑 Deleted: {deleted:,}</b>",
                             reply_markup=InlineKeyboardMarkup(
-                                [
-                                    [InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
-                                    [InlineKeyboardButton('Cancel', callback_data='index_cancel')],
-                                ]
-                            ),
+                                [[InlineKeyboardButton('📊 Check Live Status', callback_data='index_status')],
+                                 [InlineKeyboardButton('Cancel', callback_data='index_cancel')]]
+                            )
                         )
                     except FloodWait as e:
                         logger.warning(f"FloodWait while updating progress: {e.value} seconds.")
