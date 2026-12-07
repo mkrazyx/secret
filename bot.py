@@ -52,7 +52,7 @@ class Bot(Client):
             logging.exception("Failed to send startup notification to owner")
         else:
             if manual_restart:
-                asyncio.create_task(delete_later(restart_msg, 10))
+                delete_later(restart_msg, 10)
 
         web_app = web.Application()
         web_app.router.add_get("/", health)

@@ -16,10 +16,6 @@ from utils import db, delete_later, get_settings, get_shortlink, get_size, is_gr
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
 
-# Look-alike link words: the first is used on the group result list,
-# the second on the link hidden behind the ad. Do not change them casually.
-LINK_FILES = "qlIpa"
-LINK_SHORT = "qIlpa"
 SPELL_CHECK = {}
 GLOBAL_SEM = asyncio.Semaphore(12)
 USER_COOLDOWN = {}
@@ -115,7 +111,7 @@ def build_results_caption(chat_id, search, files):
         title = file_title(file)
         cap += (
             f"🍿 <a href=\"https://telegram.me/{temp.U_NAME}"
-            f"?start={LINK_FILES}_{chat_id}_{file.file_id}\">"
+            f"?start=qlIpa_{chat_id}_{file.file_id}\">"
             f"[{get_size(file.file_size)}] {escape(title)}</a>\n\n"
         )
 
@@ -220,7 +216,7 @@ async def advantage_spoll_choker(bot, query):
         try:
             _, user, movie_ = query.data.split('#')
             user = int(user)
-        except:
+        except Exception:
             return await query.answer(ALRT_TXT, show_alert=True)
 
         if user != 0 and query.from_user.id != user:
@@ -235,13 +231,13 @@ async def advantage_spoll_choker(bot, query):
             await query.answer(EXPIRED, show_alert=True)
             try:
                 await query.message.edit_text(text="❗Link Expired, Request Again ♻", disable_web_page_preview=True)
-            except:
-                pass
+            except Exception as e:
+                logger.error("Could not edit expired spell-check message: %s", e)
             return
 
         try:
             movie = movies[int(movie_)]
-        except:
+        except Exception:
             return await query.answer("❗Invalid Option", show_alert=True)
 
         files, offset, total_results = await get_search_results(movie, offset=0)
@@ -250,9 +246,9 @@ async def advantage_spoll_choker(bot, query):
         else:
             try:
                 msg = await query.message.edit_text(text=NO_RESULTS, disable_web_page_preview=True)
-                asyncio.create_task(delete_later(msg, 60))
-            except Exception:
-                pass
+                delete_later(msg, 60)
+            except Exception as e:
+                logger.error("Could not show no-results message: %s", e)
 
 @Client.on_callback_query(filters.regex(r"^(close_data|pages)"))
 async def cb_handler(client, query):
@@ -301,8 +297,8 @@ async def auto_filter(client, msg, spoll=False):
                 NO_RESULTS,
                 disable_web_page_preview=True
             )
-            asyncio.create_task(delete_later(k, 60))
-            asyncio.create_task(delete_later(message))
+            delete_later(k, 60)
+            delete_later(message)
             return
 
         files, _, total_results = await get_search_results(search, offset=0)
@@ -310,7 +306,7 @@ async def auto_filter(client, msg, spoll=False):
             settings = await get_settings(message.chat.id)
             if settings.get("spell_check", False):
                 return await advantage_spell_chok(client, msg)
-            asyncio.create_task(delete_later(message))
+            delete_later(message)
             return
     else:
         message = msg.message.reply_to_message
@@ -337,8 +333,8 @@ async def auto_filter(client, msg, spoll=False):
         disable_web_page_preview=True,
         parse_mode=enums.ParseMode.HTML,
     )
-    asyncio.create_task(delete_later(result))
-    asyncio.create_task(delete_later(message))
+    delete_later(result)
+    delete_later(message)
 
 JUNK_RE = re.compile(
     r"\b(imdb|wikipedia|reviews|full|all|episodes?|film|movie|tv\s*series|television\s*series|web\s*series|tv\s*show|show|series)\b",
@@ -366,15 +362,15 @@ async def advantage_spell_chok(client, msg):
 
     if not movielist:
         k = await msg.reply(NO_RESULTS, disable_web_page_preview=True)
-        asyncio.create_task(delete_later(k, 60))
-        asyncio.create_task(delete_later(msg))
+        delete_later(k, 60)
+        delete_later(msg)
         return
 
     SPELL_CHECK[msg.id] = movielist
     btn = [[InlineKeyboardButton(text=movie, callback_data=f"spolling#{user_id}#{idx}")] for idx, movie in enumerate(movielist)]
     btn.append([InlineKeyboardButton("×××× ⟨ Close ⟩ ××××", callback_data=f"spolling#{user_id}#close")])
     k = await msg.reply("<b>🎬 Select Your Pick ↡</b>", reply_markup=InlineKeyboardMarkup(btn))
-    asyncio.create_task(delete_later(msg))
+    delete_later(msg)
     asyncio.create_task(expire_spell_check(k, msg.id))
 
 async def expire_spell_check(k, msg_id):
@@ -413,7 +409,7 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     try:
         short_url = await get_shortlink(
             chat_id,
-            f"https://telegram.me/{temp.U_NAME}?start={LINK_SHORT}_{chat_id}_{file_id}",
+            f"https://telegram.me/{temp.U_NAME}?start=qIlpa_{chat_id}_{file_id}",
             client=client,
         )
     except Exception:
@@ -429,7 +425,7 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
         ]),
         parse_mode=enums.ParseMode.HTML,
     )
-    asyncio.create_task(delete_later(msg))
+    delete_later(msg)
     return True
 
 @Client.on_message(filters.command("start") & filters.incoming)
@@ -473,8 +469,8 @@ async def start(client, message):
                 parse_mode=enums.ParseMode.HTML,
                 disable_web_page_preview=True,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error("Could not send #NewUser log (check LOG_CHANNEL): %s", e)
 
     start_buttons = [
         [
@@ -531,7 +527,7 @@ async def start(client, message):
         )
 
     parts = data.split("_", 2)
-    if len(parts) != 3 or parts[0] not in {LINK_FILES, LINK_SHORT}:
+    if len(parts) != 3 or parts[0] not in ("qlIpa", "qIlpa"):
         return
     pre, payload_chat_id, file_id = parts
 
@@ -542,7 +538,7 @@ async def start(client, message):
             "<b>⌛ Link Expired, Search Again in Group!</b>"
         )
 
-    if pre == LINK_SHORT:
+    if pre == "qIlpa":
         if not await send_file_to_user(client, message.from_user.id, file_id):
             await message.reply("<b>❌ No such file exists</b>")
         return

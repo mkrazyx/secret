@@ -174,8 +174,8 @@ async def ban_user(bot, message):
             f"{field('🆔 ID', user.id)}\n"
             f"<b>📝 Reason: {escape(reason)}</b>"
         )
-    except Exception:
-        pass
+    except Exception as e:
+        logging.getLogger(__name__).error("Could not send ban confirmation: %s", e)
 
 @Client.on_message(filters.command("unban") & filters.user(ADMINS) & connected_group)
 async def unban_user(bot, message):
@@ -239,7 +239,8 @@ async def channel_info(bot, message):
     for channel in CHANNELS:
         try:
             chat = await bot.get_chat(channel)
-        except Exception:
+        except Exception as e:
+            logging.getLogger(__name__).error("Could not open channel %s: %s", channel, e)
             continue
         name = escape(str(chat.title or chat.first_name or channel))
         text += f"\n<b>📢 {name}</b>"

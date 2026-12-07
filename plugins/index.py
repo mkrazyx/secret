@@ -27,6 +27,7 @@ SEARCH_CACHE_MAX = 200
 
 # Only these 3 things are needed to show a result, so keep just them (tiny memory use).
 Hit = namedtuple("Hit", "file_id file_name file_size")
+FIELDS = {"file_name": 1, "file_size": 1}
 
 def clear_search_cache():
     SEARCH_CACHE.clear()
@@ -125,7 +126,6 @@ async def get_search_results(query, offset=0):
         return list(files), next_offset, total
 
     files, next_offset, total = await _search_db(query, offset)
-    files = [Hit(f.file_id, f.file_name, f.file_size) for f in files]
     if files:
         SEARCH_CACHE[key] = (now, (list(files), next_offset, total))
         SEARCH_CACHE.move_to_end(key)
@@ -173,47 +173,25 @@ async def _search_db(query, offset=0):
         "$nor": [{"$and": strict_conditions}],
     }
 
-    strict_count_task = Media.count_documents(strict_filter)
-    fuzzy_count_task = Media.count_documents(fuzzy_filter)
-    strict_total, fuzzy_total = await asyncio.gather(
-        strict_count_task,
-        fuzzy_count_task,
+    strict_total, total_results = await asyncio.gather(
+        Media.collection.count_documents(strict_filter),
+        Media.collection.count_documents({"$and": fuzzy_conditions}),
     )
-
-    total_results = strict_total + fuzzy_total
 
     if total_results == 0 or offset >= total_results:
         return [], "", total_results
 
     if offset < strict_total:
-        strict_cursor = (
-            Media.find(strict_filter)
-            .sort("$natural", -1)
-            .skip(offset)
-            .limit(max_results)
-        )
-        files = await strict_cursor.to_list(length=max_results)
+        files = await Media.collection.find(strict_filter, FIELDS).sort("$natural", -1).skip(offset).limit(max_results).to_list(length=max_results)
 
         if len(files) < max_results and offset + len(files) < total_results:
             remaining = max_results - len(files)
-            fuzzy_cursor = (
-                Media.find(fuzzy_filter)
-                .sort("$natural", -1)
-                .skip(0)
-                .limit(remaining)
-            )
-            fuzzy_files = await fuzzy_cursor.to_list(length=remaining)
-            files.extend(fuzzy_files)
+            files += await Media.collection.find(fuzzy_filter, FIELDS).sort("$natural", -1).limit(remaining).to_list(length=remaining)
     else:
         fuzzy_offset = offset - strict_total
-        fuzzy_cursor = (
-            Media.find(fuzzy_filter)
-            .sort("$natural", -1)
-            .skip(fuzzy_offset)
-            .limit(max_results)
-        )
-        files = await fuzzy_cursor.to_list(length=max_results)
+        files = await Media.collection.find(fuzzy_filter, FIELDS).sort("$natural", -1).skip(fuzzy_offset).limit(max_results).to_list(length=max_results)
 
+    files = [Hit(d["_id"], d["file_name"], d["file_size"]) for d in files]
     next_offset = offset + len(files)
     if next_offset >= total_results:
         next_offset = ""
@@ -317,7 +295,8 @@ async def clear_index_state():
 async def get_access_hash(bot, chat):
     try:
         return getattr(await bot.resolve_peer(chat), "access_hash", None)
-    except Exception:
+    except Exception as e:
+        logger.error("Could not resolve channel %s: %s", chat, e)
         return None
 
 async def restore_peer(bot, chat, access_hash):
@@ -389,7 +368,7 @@ async def index_files(bot, query):
     )
     try:
         chat = int(chat)
-    except:
+    except ValueError:
         pass
     asyncio.create_task(index_files_to_db(int(lst_msg_id), chat, msg, bot))
 
@@ -430,7 +409,8 @@ async def send_for_index(bot, message):
 
     try:
         k = await bot.get_messages(chat_id, last_msg_id)
-    except:
+    except Exception as e:
+        logger.error("Could not read channel %s: %s", chat_id, e)
         return await message.reply(
             "<b>🔒 Make sure I am an admin in the channel if it is private</b>"
         )

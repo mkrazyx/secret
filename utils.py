@@ -207,16 +207,16 @@ class temp(object):
     GROUP_ACCESS = {}
     SETTINGS = {}
 
-async def delete_later(message, seconds=600):
+def delete_later(message, seconds=600):
+    asyncio.create_task(_delete_after(message, seconds))
+
+async def _delete_after(message, seconds):
     await asyncio.sleep(seconds)
     try:
         await message.delete()
     except FloodWait as e:
         await asyncio.sleep(e.value + 1)
-        try:
-            await message.delete()
-        except Exception:
-            pass
+        await message.delete()
     except Exception as e:
         logger.error("Auto-delete failed in chat %s: %s", getattr(getattr(message, "chat", None), "id", "?"), e)
 
@@ -310,9 +310,11 @@ async def search_gagala(text):
         return [x[1] for x in results[:6]]
 
     except asyncio.TimeoutError:
+        logger.error("Spell-check search timed out")
         return []
 
-    except Exception:
+    except Exception as e:
+        logger.error("Spell-check search failed: %s", e)
         return []
 
 def _as_bool(value, default):
@@ -525,8 +527,8 @@ async def get_shortlink(chat_id, link, client=None):
                 chat_line = f'<b>💬 Chat:</b> <a href="{url}">{title}</a>'
             else:
                 chat_line = f'<b>💬 Chat:</b> {title}'
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error("Could not build chat link for alert: %s", e)
 
         try:
             await client.send_message(
