@@ -260,12 +260,18 @@ async def auto_filter(client, msg, spoll=False):
     delete_later(message)
 
 JUNK_RE = re.compile(
-    r"\b(imdb|wikipedia|reviews|full|all|episodes?|film|movie|tv\s*series|television\s*series|web\s*series|tv\s*show|show|series)\b", re.IGNORECASE
+    r"\b(imdb|wikipedia|reviews|(?:full\s*)?cast\s*(?:&|and)\s*crew|full|all|episodes?|film|movie|miniseries|tv\s*mini(?:\s*series)?|tv\s*series|television\s*series|web\s*series|tv\s*show|tv\s*movie|tv\s*special|show|series)\b",
+    re.IGNORECASE,
 )
-WATCH_RE = re.compile(r"watch\s+([a-zA-Z0-9_\s\-\(\)]+)", re.IGNORECASE)
+# "(TV Series 2008-2013)", "(TV Mini Series 2019)", "(Video Game 2010)" etc: drop the whole bracket, years included
+TYPE_RE = re.compile(r"\([^)]*\b(?:tv|series|mini|video|game|podcast|short|special|episode)\b[^)]*\)", re.IGNORECASE)
+# only real movie pages: the title must mention IMDb/Wikipedia but must not START with it (home pages, lists)
+GOOD_RE = re.compile(r"^(?!\s*(?:imdb|wikipedia)\b).*\b(?:imdb|wikipedia)\b", re.IGNORECASE)
+WATCH_RE = re.compile(r"^\s*watch\s+([a-zA-Z0-9_\s\-\(\)]+)", re.IGNORECASE)
+WATCH_JUNK_RE = re.compile(r"\b(online|free|streaming|stream|trailer|hd)\b", re.IGNORECASE)
 
 def tidy_title(text):
-    return " ".join(re.sub(r"[()_\-]", " ", text).split())
+    return " ".join(re.sub(r"[()_\-–—|•]", " ", text).split()).strip(" &:,.")
 
 async def advantage_spell_chok(client, msg):
     if not msg.from_user:
@@ -276,11 +282,11 @@ async def advantage_spell_chok(client, msg):
     first, second = await asyncio.gather(search_gagala(query), search_gagala(msg.text))
     g_s = first + second
 
-    names = [tidy_title(JUNK_RE.sub(" ", t)) for t in g_s if re.search(r"imdb|wikipedia", t, re.IGNORECASE)]
-    names = [n for n in names if n]
+    names = [tidy_title(JUNK_RE.sub(" ", TYPE_RE.sub(" ", t))) for t in g_s if GOOD_RE.search(t)]
+    names = [n for n in names if 2 <= len(n) <= 50]
     if not names:
-        names = [tidy_title(m.group(1)) for t in g_s if (m := WATCH_RE.search(t))]
-    movielist = list(dict.fromkeys(filter(None, names)))[:3]
+        names = [tidy_title(WATCH_JUNK_RE.sub(" ", m.group(1))) for t in g_s if (m := WATCH_RE.search(t))]
+    movielist = list(dict.fromkeys(n for n in names if 2 <= len(n) <= 50))[:3]
 
     if not movielist:
         k = await msg.reply(NO_RESULTS, disable_web_page_preview=True)

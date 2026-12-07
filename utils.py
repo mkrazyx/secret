@@ -224,12 +224,15 @@ async def search_gagala(text):
         session = await get_http_session()
         async with session.get(url, headers=headers, timeout=timeout) as response:
             if response.status != 200:
+                logger.error("Spell-check search got HTTP %s (DuckDuckGo may be blocking this server)", response.status)
                 return []
             html = await response.text()
 
         soup = BeautifulSoup(html, "html.parser")
 
         titles = soup.find_all("a", class_="result__a")
+        if not titles:
+            logger.error("Spell-check search returned no results (DuckDuckGo may be showing a bot check)")
 
         results = []
 
