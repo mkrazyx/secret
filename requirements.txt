@@ -7,6 +7,5 @@ umongo==3.0.1
 requests
 rapidfuzz
 bs4
-shortzy
 regex
 aiohttp==3.10.11

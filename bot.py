@@ -1,13 +1,16 @@
 import asyncio
 import logging
+import os
 import sys
 
+import pyrogram.utils
 from aiohttp import web
 from pyrogram import Client, __version__
 from pyrogram.raw.all import layer
 
 from info import *
 from plugins.index import check_pending_index_on_startup
+from plugins.premium import start_premium_tasks
 from utils import close_http_session, db, delete_later, temp
 
 console = logging.StreamHandler(sys.stdout)
@@ -18,14 +21,29 @@ errors_file.setLevel(logging.ERROR)
 errors_file.setFormatter(logging.Formatter("[%(asctime)s:%(name)s:%(lineno)d:%(levelname)s] %(message)s", "%m/%d/%Y %I:%M:%S %p"))
 logging.basicConfig(level=logging.INFO, handlers=[console, errors_file], force=True)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
+pyrogram.utils.MIN_CHANNEL_ID = -1007852516352
 
 async def health(request):
     return web.json_response("BenFilterBot")
 
+async def watchdog(bot):
+    fails = 0
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await asyncio.wait_for(bot.get_me(), 20)
+            fails = 0
+        except Exception as e:
+            fails += 1
+            logging.error("Watchdog: bot not answering (%s/3): %r", fails, e)
+            if fails >= 3:
+                logging.error("Watchdog: restarting the bot")
+                os._exit(1)
+
 class Bot(Client):
 
     def __init__(self):
-        super().__init__(name=SESSION, api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN, workers=20, plugins={"root": "plugins"}, sleep_threshold=5)
+        super().__init__(name=SESSION, api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN, workers=64, plugins={"root": "plugins"}, sleep_threshold=5)
 
     async def start(self):
         await db.ensure_cache_indexes()
@@ -50,6 +68,8 @@ class Bot(Client):
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", PORT).start()
         await check_pending_index_on_startup(self)
+        await start_premium_tasks(self)
+        self.watchdog_task = asyncio.create_task(watchdog(self))
 
     async def stop(self, *args):
         await close_http_session()

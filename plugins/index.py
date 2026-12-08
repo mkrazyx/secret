@@ -325,8 +325,8 @@ INDEX_LINK_RE = re.compile(r"^(https?://)?(t\.me/|telegram\.me/|telegram\.dog/)(
 
 @Client.on_message((filters.forwarded | (filters.regex(INDEX_LINK_RE) & filters.text)) & filters.private & filters.incoming)
 async def send_for_index(bot, message):
-    if message.from_user.id not in ADMINS:
-        return
+    if not message.from_user or message.from_user.id not in ADMINS:
+        message.continue_propagation()
 
     if message.text:
         match = INDEX_LINK_RE.match(message.text)

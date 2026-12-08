@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from info import *
 from plugins.index import PAGE_SIZE, get_file_details, get_search_results
-from utils import db, delete_later, get_settings, get_shortlink, get_size, is_group_connected, is_subscribed, search_gagala, temp
+from utils import db, delete_later, get_settings, get_shortlink, get_size, is_group_connected, is_premium_user, is_subscribed, search_gagala, temp
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
@@ -19,6 +19,11 @@ logger.setLevel(logging.ERROR)
 SPELL_CHECK = {}
 GLOBAL_SEM = asyncio.Semaphore(12)
 USER_COOLDOWN = {}
+AD_SEM = asyncio.Semaphore(30)
+AD_WAITING = [0]
+AD_QUEUE_MAX = 150
+AD_TASKS = set()
+BUY_BUTTON = InlineKeyboardButton("🌟 Buy Premium (No Ads)", callback_data="buy_premium_new")
 
 def tutorial_url():
     return TUTORIAL if TUTORIAL.startswith("http") else f"https://telegram.me/{TUTORIAL}"
@@ -308,7 +313,8 @@ async def send_file_to_user(client, user_id, file_id):
         chat_id=user_id,
         file_id=file_id,
         caption=caption,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('🔆彡⟨ HEROFLiX ⟩彡🔆', url=f'https://telegram.me/{CHNL_LNK}')]]),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(BUTTON_NAME, url=f'https://telegram.me/{CHNL_LNK}')]]),
+        protect_content=PROTECT_CONTENT,
     )
     return True
 
@@ -327,11 +333,25 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     msg = await client.send_message(
         chat_id=user_id,
         text=f'<b>🔆 [ {get_size(file.file_size)} ] <a href="https://telegram.me/{CHNL_LNK}">{escape(file.file_name)}</a>\n\n📥 Download Link↓\n{short_url}</b>',
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Download Link ♻️", url=short_url)], [TUTORIAL_BUTTON]]),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Download Link ♻️", url=short_url)], [BUY_BUTTON], [TUTORIAL_BUTTON]]),
         parse_mode=enums.ParseMode.HTML,
     )
     delete_later(msg)
     return True
+
+async def deliver_ad_link(client, message, file_id, chat_id):
+    AD_WAITING[0] += 1
+    try:
+        async with AD_SEM:
+            result = await send_shortlink_page(client, message.from_user.id, file_id, chat_id)
+        if result is None:
+            await message.reply("<b>❌ Link generation failed. Please try again later.\n\n🌟 Buy Premium for ad-free, uninterrupted service!</b>", reply_markup=InlineKeyboardMarkup([[BUY_BUTTON]]))
+        elif result is False:
+            await message.reply("<b>❌ No such file exists</b>")
+    except Exception:
+        logger.exception("Ad link delivery failed")
+    finally:
+        AD_WAITING[0] -= 1
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
@@ -366,10 +386,7 @@ async def start(client, message):
             logger.error("Could not send #NewUser log (check LOG_CHANNEL): %s", e)
 
     start_buttons = [
-        [
-            InlineKeyboardButton("🌟 Paid (No Ads)", url="https://telegram.me/HeroFlixx/49"),
-            InlineKeyboardButton("🍿 Free (With Ads)", url="https://telegram.me/addlist/X5k2lnJLIGAyZjQ1"),
-        ],
+        [InlineKeyboardButton("🌟 Buy Premium (No Ads)", callback_data="buy_premium_new")],
         [InlineKeyboardButton("👤 Admin", url=f"https://telegram.me/{SUPPORT_CHAT}"), InlineKeyboardButton("⚜ Updates", url=FORCE)],
     ]
 
@@ -398,6 +415,11 @@ async def start(client, message):
         return
     pre, payload_chat_id, file_id = parts
 
+    if pre == "qlIpa" and await is_premium_user(message.from_user.id):
+        if not await send_file_to_user(client, message.from_user.id, file_id):
+            await message.reply("<b>❌ No such file exists</b>")
+        return
+
     cache = await db.get_cache(f"file:{payload_chat_id}:{file_id}")
     chat_id = cache.get("chat_id") if cache else None
     if chat_id is None:
@@ -411,17 +433,11 @@ async def start(client, message):
     settings = await get_settings(chat_id)
 
     if settings.get("is_shortlink", IS_SHORTLINK):
-        result = await send_shortlink_page(client, message.from_user.id, file_id, chat_id)
-
-        if result is None:
-            return await message.reply(
-                "<b>❌ Link generation failed. Please try again later.\n\n" "🌟 Buy Premium for ad-free, uninterrupted service!</b>",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Click Here To Buy Premium", url="https://t.me/HeroFlixx/49")]]),
-            )
-
-        if result is False:
-            return await message.reply("<b>❌ No such file exists</b>")
-
+        if AD_WAITING[0] >= AD_QUEUE_MAX:
+            return await message.reply("<b>⏳ Too many requests right now, please try again in a minute.\n\n🌟 Premium users never wait!</b>", reply_markup=InlineKeyboardMarkup([[BUY_BUTTON]]))
+        task = asyncio.create_task(deliver_ad_link(client, message, file_id, chat_id))
+        AD_TASKS.add(task)
+        task.add_done_callback(AD_TASKS.discard)
         return
 
     if not await send_file_to_user(client, message.from_user.id, file_id):

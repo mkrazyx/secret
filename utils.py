@@ -2,8 +2,9 @@ import asyncio
 import logging
 import os
 import re
+import time
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 import aiohttp
@@ -14,20 +15,24 @@ from bs4 import BeautifulSoup
 from pyrogram import enums, filters
 from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, UserIsBlocked, UserNotParticipant
 from rapidfuzz import fuzz
-from shortzy import Shortzy
 
 from info import *
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+def now_utc():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 class Database:
     def __init__(self, uri, database_name):
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri)
+        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri, maxPoolSize=50, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000, socketTimeoutMS=20000)
         self.db = self._client[database_name]
         self.col = self.db.users
         self.grp = self.db.groups
         self.cache = self.db.bot_cache
+        self.premium = self.db.premium_users
+        self.intents = self.db.user_payment_intents
 
     def new_user(self, id, name):
         return {"id": int(id), "name": name, "ban_status": {"is_banned": False, "ban_reason": ""}}
@@ -170,6 +175,29 @@ async def _delete_after(message, seconds):
         await message.delete()
     except Exception as e:
         logger.error("Auto-delete failed in chat %s: %s", getattr(getattr(message, "chat", None), "id", "?"), e)
+
+PREMIUM_CACHE = {}
+
+async def is_premium_user(user_id):
+    uid = int(user_id)
+    if uid == OWNER:
+        return True
+    now = time.monotonic()
+    hit = PREMIUM_CACHE.get(uid)
+    if hit and hit[0] > now:
+        return hit[1]
+    try:
+        ok = bool(await db.premium.find_one({"user_id": uid, "active": True, "expires_at": {"$gt": now_utc()}}, {"_id": 1}))
+    except Exception:
+        logger.exception("Premium check failed for %s", uid)
+        return hit[1] if hit else False
+    if len(PREMIUM_CACHE) > 5000:
+        PREMIUM_CACHE.clear()
+    PREMIUM_CACHE[uid] = (now + (300 if ok else 60), ok)
+    return ok
+
+def forget_premium(user_id):
+    PREMIUM_CACHE.pop(int(user_id), None)
 
 async def is_subscribed(bot, query):
     try:
@@ -391,36 +419,58 @@ def pretty_name(name):
             text = f"{text[:last.start()]}({last.group(1)}){text[last.end():]}"
     return text
 
+SHORT_TIMEOUT = aiohttp.ClientTimeout(total=6, connect=3)
+SHORT_CACHE = {}
+SITE_DOWN_UNTIL = {}
+SITE_ALERT_AT = {}
+
 async def get_shortlink(chat_id, link, client=None):
     settings = await get_settings(chat_id)
     primary_site = settings.get("shortlink") or SHORT1_URL
     primary_api = settings.get("shortlink_api") or SHORT1_API
     secondary_site = settings.get("second_shortlink") or SHORT2_URL
     secondary_api = settings.get("second_shortlink_api") or SHORT2_API
-    timeout = aiohttp.ClientTimeout(total=6)
 
     async def _request_shorten(base_site, api_key):
         if not base_site or not api_key:
             raise RuntimeError("Shortener is not configured")
-        if base_site == "api.shareus.io":
-            url = f"https://{base_site}/api"
-            params = {"key": api_key, "link": link}
-            session = await get_http_session()
-            async with session.get(url, params=params, timeout=timeout) as response:
-                response.raise_for_status()
-                return await response.text()
-
-        shortzy = Shortzy(api_key=api_key, base_site=base_site)
-        return await shortzy.convert(link)
+        now = time.monotonic()
+        hit = SHORT_CACHE.get((base_site, link))
+        if hit and now - hit[0] < 21600:
+            return hit[1]
+        if SITE_DOWN_UNTIL.get(base_site, 0) > now:
+            raise RuntimeError("Skipped (failed a moment ago)")
+        session = await get_http_session()
+        try:
+            if base_site == "api.shareus.io":
+                async with session.get(f"https://{base_site}/api", params={"key": api_key, "link": link}, timeout=SHORT_TIMEOUT) as response:
+                    response.raise_for_status()
+                    short = (await response.text()).strip()
+            else:
+                params = {"api": api_key, "url": link, "alias": "", "format": "json"}
+                async with session.get(f"https://{base_site}/api", params=params, timeout=SHORT_TIMEOUT) as response:
+                    response.raise_for_status()
+                    data = await response.json(content_type=None)
+                short = str(data.get("shortenedUrl") or "") if isinstance(data, dict) else ""
+            if not short.startswith("http"):
+                raise RuntimeError("Provider sent no short link")
+        except Exception as e:
+            SITE_DOWN_UNTIL[base_site] = time.monotonic() + 90
+            raise RuntimeError((str(e) or type(e).__name__).replace(api_key, "***")) from None
+        if len(SHORT_CACHE) > 3000:
+            SHORT_CACHE.clear()
+        SHORT_CACHE[(base_site, link)] = (now, short)
+        return short
 
     async def notify_admin(error_msg, shortener_name):
-        if client and LOG_CHANNEL:
-            try:
-                await client.send_message(
-                    LOG_CHANNEL, f"⚠️ **Shortener Warning**\n" f"Provider: `{shortener_name}`\n" f"Error: `{error_msg}`\n" f"Chat ID: `{chat_id}`"
-                )
-            except Exception as notify_error:
-                logger.error("Failed to send admin notification: %s", notify_error)
+        now = time.monotonic()
+        if not client or not LOG_CHANNEL or error_msg.startswith("Skipped") or now - SITE_ALERT_AT.get(shortener_name, -999) < 300:
+            return
+        SITE_ALERT_AT[shortener_name] = now
+        try:
+            await client.send_message(LOG_CHANNEL, f"⚠️ **Shortener Warning**\nProvider: `{shortener_name}`\nError: `{error_msg}`\nChat ID: `{chat_id}`")
+        except Exception as notify_error:
+            logger.error("Failed to send admin notification: %s", notify_error)
 
     async def notify_owner_all_down(primary_err, secondary_err):
         global _last_owner_alert
@@ -469,13 +519,15 @@ async def get_shortlink(chat_id, link, client=None):
         return await _request_shorten(primary_site, primary_api)
     except Exception as first_error:
         primary_error = str(first_error)
-        logger.warning("Primary shortener failed: %s", first_error)
+        if not primary_error.startswith("Skipped"):
+            logger.warning("Primary shortener failed: %s", first_error)
         await notify_admin(primary_error, primary_site)
 
     try:
         return await _request_shorten(secondary_site, secondary_api)
     except Exception as second_error:
-        logger.error("Secondary shortener failed: %s", second_error)
+        if not str(second_error).startswith("Skipped"):
+            logger.error("Secondary shortener failed: %s", second_error)
         await notify_admin(str(second_error), secondary_site)
         await notify_owner_all_down(primary_error, str(second_error))
         raise RuntimeError("All shorteners are down.") from second_error
