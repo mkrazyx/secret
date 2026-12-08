@@ -20,8 +20,6 @@ SPELL_CHECK = {}
 GLOBAL_SEM = asyncio.Semaphore(12)
 USER_COOLDOWN = {}
 AD_SEM = asyncio.Semaphore(30)
-AD_WAITING = [0]
-AD_QUEUE_MAX = 150
 AD_TASKS = set()
 BUY_BUTTON = InlineKeyboardButton("🌟 Buy Premium (No Ads)", callback_data="buy_premium_new")
 
@@ -340,7 +338,6 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     return True
 
 async def deliver_ad_link(client, message, file_id, chat_id):
-    AD_WAITING[0] += 1
     try:
         async with AD_SEM:
             result = await send_shortlink_page(client, message.from_user.id, file_id, chat_id)
@@ -350,8 +347,6 @@ async def deliver_ad_link(client, message, file_id, chat_id):
             await message.reply("<b>❌ No such file exists</b>")
     except Exception:
         logger.exception("Ad link delivery failed")
-    finally:
-        AD_WAITING[0] -= 1
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
@@ -433,8 +428,6 @@ async def start(client, message):
     settings = await get_settings(chat_id)
 
     if settings.get("is_shortlink", IS_SHORTLINK):
-        if AD_WAITING[0] >= AD_QUEUE_MAX:
-            return await message.reply("<b>⏳ Too many requests right now, please try again in a minute.\n\n🌟 Premium users never wait!</b>", reply_markup=InlineKeyboardMarkup([[BUY_BUTTON]]))
         task = asyncio.create_task(deliver_ad_link(client, message, file_id, chat_id))
         AD_TASKS.add(task)
         task.add_done_callback(AD_TASKS.discard)

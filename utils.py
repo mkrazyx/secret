@@ -419,9 +419,8 @@ def pretty_name(name):
             text = f"{text[:last.start()]}({last.group(1)}){text[last.end():]}"
     return text
 
-SHORT_TIMEOUT = aiohttp.ClientTimeout(total=6, connect=3)
+SHORT_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 SHORT_CACHE = {}
-SITE_DOWN_UNTIL = {}
 SITE_ALERT_AT = {}
 
 async def get_shortlink(chat_id, link, client=None):
@@ -438,8 +437,6 @@ async def get_shortlink(chat_id, link, client=None):
         hit = SHORT_CACHE.get((base_site, link))
         if hit and now - hit[0] < 21600:
             return hit[1]
-        if SITE_DOWN_UNTIL.get(base_site, 0) > now:
-            raise RuntimeError("Skipped (failed a moment ago)")
         session = await get_http_session()
         try:
             if base_site == "api.shareus.io":
@@ -455,7 +452,6 @@ async def get_shortlink(chat_id, link, client=None):
             if not short.startswith("http"):
                 raise RuntimeError("Provider sent no short link")
         except Exception as e:
-            SITE_DOWN_UNTIL[base_site] = time.monotonic() + 90
             raise RuntimeError((str(e) or type(e).__name__).replace(api_key, "***")) from None
         if len(SHORT_CACHE) > 3000:
             SHORT_CACHE.clear()
@@ -464,7 +460,7 @@ async def get_shortlink(chat_id, link, client=None):
 
     async def notify_admin(error_msg, shortener_name):
         now = time.monotonic()
-        if not client or not LOG_CHANNEL or error_msg.startswith("Skipped") or now - SITE_ALERT_AT.get(shortener_name, -999) < 300:
+        if not client or not LOG_CHANNEL or now - SITE_ALERT_AT.get(shortener_name, -999) < 300:
             return
         SITE_ALERT_AT[shortener_name] = now
         try:
@@ -519,15 +515,13 @@ async def get_shortlink(chat_id, link, client=None):
         return await _request_shorten(primary_site, primary_api)
     except Exception as first_error:
         primary_error = str(first_error)
-        if not primary_error.startswith("Skipped"):
-            logger.warning("Primary shortener failed: %s", first_error)
+        logger.warning("Primary shortener failed: %s", first_error)
         await notify_admin(primary_error, primary_site)
 
     try:
         return await _request_shorten(secondary_site, secondary_api)
     except Exception as second_error:
-        if not str(second_error).startswith("Skipped"):
-            logger.error("Secondary shortener failed: %s", second_error)
+        logger.error("Secondary shortener failed: %s", second_error)
         await notify_admin(str(second_error), secondary_site)
         await notify_owner_all_down(primary_error, str(second_error))
         raise RuntimeError("All shorteners are down.") from second_error
