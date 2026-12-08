@@ -312,7 +312,6 @@ async def send_file_to_user(client, user_id, file_id):
         file_id=file_id,
         caption=caption,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(BUTTON_NAME, url=f'https://telegram.me/{CHNL_LNK}')]]),
-        protect_content=PROTECT_CONTENT,
     )
     return True
 
