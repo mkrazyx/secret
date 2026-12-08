@@ -464,7 +464,7 @@ async def expire_user(client, doc):
 
     await log_premium(
         client,
-        f"<b>❌ Premium Membership Expired & Ejected</b>\n\n{await user_display(client, uid)}\n"
+        f"<b>❌ Premium Membership Expired</b>\n\n{await user_display(client, uid)}\n"
         f"<b>• Plan:</b> {doc.get('plan', 'N/A')}\n<b>• Expired On:</b> {fmt_date(doc.get('expires_at'))}",
     )
 
