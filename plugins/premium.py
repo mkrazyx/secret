@@ -1,16 +1,15 @@
 import asyncio
 import logging
-import time
 from datetime import datetime, timedelta
 from functools import wraps
 from html import escape
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import MessageNotModified, PeerIdInvalid, UserNotParticipant
-from pyrogram.types import CallbackQuery, ChatJoinRequest, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.errors import MessageNotModified
+from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from info import *
-from utils import db, delete_later, forget_premium, is_premium_user, now_utc, user_link
+from utils import db, forget_premium, is_premium_user, now_utc, user_link
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +23,6 @@ PREMIUMS_PAGE_SIZE = 15
 INTENT_TTL = timedelta(days=1)
 DOUBLE_APPROVE_WINDOW = timedelta(minutes=10)
 PROOF_LOCKS = {}
-WARM_INTERVAL = 600
-last_warm = None
 
 def plan_lines():
     return "\n".join(
@@ -94,22 +91,6 @@ async def warm_peer(client, chat_id):
     except Exception:
         pass
 
-async def warm_members(client, force=False):
-    """Reload the premium group's members so their names are clickable and they can be removed.
-
-    The session is lost on every redeploy, and Telegram only links or acts on users the bot currently knows.
-    """
-    global last_warm
-    if not PREMIUM_GROUP_ID or (not force and last_warm is not None and time.monotonic() - last_warm < WARM_INTERVAL):
-        return
-    last_warm = time.monotonic()
-    try:
-        await warm_peer(client, PREMIUM_GROUP_ID)
-        async for _ in client.get_chat_members(PREMIUM_GROUP_ID):
-            pass
-    except Exception:
-        logger.warning("Could not load the premium group members")
-
 async def get_name(client, uid):
     try:
         user = await client.get_users(uid)
@@ -133,42 +114,6 @@ async def log_premium(client, text):
             return await client.send_message(chat_id, text, disable_web_page_preview=True)
         except Exception:
             logger.exception("Premium log delivery failed to %s", chat_id)
-
-async def remove_member(client, user_id):
-    """Ban and unban the user so they leave the premium group. Returns True when they are gone."""
-    if not PREMIUM_GROUP_ID:
-        return True
-
-    user_disp = await user_display(client, user_id)
-    for attempt in (1, 2):
-        try:
-            await warm_peer(client, PREMIUM_GROUP_ID)
-            await client.ban_chat_member(PREMIUM_GROUP_ID, user_id)
-            await asyncio.sleep(0.3)
-            await client.unban_chat_member(PREMIUM_GROUP_ID, user_id)
-        except UserNotParticipant:
-            return True
-        except PeerIdInvalid:
-            await log_premium(
-                client,
-                f"<b>⚠️ Could Not Remove Expired User\n\n{user_disp}\n"
-                "❓ Reason: the bot no longer knows this user, remove them from the premium group manually</b>",
-            )
-            return True
-        except Exception as exc:
-            logger.exception("Premium member removal failed (%s) for %s", attempt, user_id)
-            if attempt == 1:
-                await log_premium(client, f"<b>⚠️ Expired User Kick Failed (1)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {escape(str(exc))}")
-                await asyncio.sleep(60)
-                continue
-            await log_premium(
-                client,
-                f"<b>⚠️ Expired User Kick Failed (2)</b>\n\n{user_disp}\n<b>❓ Reason:</b> {escape(str(exc))}\n<b>♻ Retrying in Next Loop</b>",
-            )
-            return False
-        if attempt == 2:
-            await log_premium(client, f"<b>✅ Expired User Kick Successful</b>\n{user_disp}")
-        return True
 
 async def clear_proofs(client, intent, keep_id=None):
     """Delete the user's earlier proof posts from the admin chats; if one cannot be deleted, strip its buttons."""
@@ -371,7 +316,6 @@ async def confirm_activation(client, callback):
         return await edit_message(callback.message, f"<b>⚠️ Already Activated</b>\n{await user_display(client, uid)}")
     name = await get_name(client, uid)
 
-    # The database is updated first so the join request handler already sees the new plan.
     await db.premium.update_one({"user_id": uid}, {"$set": {
         "user_id": uid, "username": name, "plan": plan, "price": price,
         "purchased_at": now_utc(), "expires_at": exp, "active": True,
@@ -379,23 +323,14 @@ async def confirm_activation(client, callback):
     }}, upsert=True)
     forget_premium(uid)
 
-    if PREMIUM_GROUP_ID:
-        try:
-            await client.unban_chat_member(PREMIUM_GROUP_ID, uid)
-            await client.approve_chat_join_request(PREMIUM_GROUP_ID, uid)
-        except Exception as e:
-            logger.warning("Premium group activation for user %s: %s", uid, e)
-
     await clear_proofs(client, await db.intents.find_one({"user_id": uid}), keep_id=callback.message.id)
     await db.intents.delete_one({"user_id": uid})
 
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("✨ Premium Group", url=PREMIUM_PERMANENT_LINK)]]) if PREMIUM_PERMANENT_LINK else None
     try:
         await client.send_message(
             uid,
             f"<b>{'🌟 Premium Membership Renewed ✅' if existing else '🌟 Premium Membership Active ✅'}</b>\n\n"
-            f"<b>💰 Plan:</b> {plan} | ₹{price}\n<b>⌛ Expiry:</b> {fmt_date(exp)}",
-            reply_markup=markup,
+            f"<b>💰 Plan:</b> {plan} | ₹{price}\n<b>⌛ Expiry:</b> {fmt_date(exp)}\n\n🎬 Tap any file link in the group to get your file directly.",
         )
     except Exception:
         logger.exception("Failed notifying premium user %s about activation", uid)
@@ -432,8 +367,6 @@ async def revoke_premium(client, message):
     except (IndexError, ValueError):
         return await message.reply_text("<b>⚠️ Usage: /revoke [user_id]</b>")
 
-    if not await remove_member(client, uid):
-        return await message.reply_text("<b>❌ Revocation halted because group removal failed.</b>")
     await db.premium.delete_one({"user_id": uid})
     forget_premium(uid)
     try:
@@ -474,14 +407,12 @@ async def build_premiums_page(page):
 
 @Client.on_message(filters.command("premiums") & admin_chat)
 async def premiums_list(client, message):
-    await warm_members(client)
     text, markup = await build_premiums_page(0)
     await message.reply_text(text, reply_markup=markup)
 
 @Client.on_callback_query(filters.regex(r"^premlist_"))
 @admin_only
 async def premiums_list_page(client, callback):
-    await warm_members(client)
     text, markup = await build_premiums_page(int(callback.data.split("_")[-1]))
     await callback.answer()
     await edit_message(callback.message, text, markup)
@@ -518,48 +449,8 @@ async def send_text_to_user(client, message):
     except Exception as e:
         await message.reply_text(f"<b>❌ Failed: {escape(str(e))}</b>")
 
-@Client.on_chat_join_request()
-async def premium_join_request(client, request: ChatJoinRequest):
-    if request.chat.id != PREMIUM_GROUP_ID:
-        return
-    try:
-        if await is_premium_user(request.from_user.id):
-            await client.approve_chat_join_request(request.chat.id, request.from_user.id)
-    except Exception:
-        logger.exception("Failed processing premium join request for %s", request.from_user.id)
-
-@Client.on_chat_member_updated()
-async def premium_member_update(client, update: ChatMemberUpdated):
-    if update.chat.id != PREMIUM_GROUP_ID:
-        return
-
-    member = update.new_chat_member.user if update.new_chat_member else None
-    if not member or member.is_bot:
-        return
-
-    old_status = update.old_chat_member.status if update.old_chat_member else None
-    if update.new_chat_member.status != enums.ChatMemberStatus.MEMBER or old_status == enums.ChatMemberStatus.MEMBER:
-        return
-
-    try:
-        doc = await db.premium.find_one({"user_id": member.id, "active": True})
-        if doc:
-            await asyncio.sleep(2)
-            sent = await client.send_message(
-                update.chat.id,
-                f"<b>🎉 Welcome to Premium Group!</b>\n\n{user_link(member.id, member.first_name)}\n"
-                f"<b>⌛ Expires On:</b> {fmt_date(doc.get('expires_at'))}",
-            )
-            delete_later(sent, 300)
-        elif member.id != OWNER:
-            await remove_member(client, member.id)
-    except Exception:
-        logger.exception("Premium member update processing failed")
-
 async def expire_user(client, doc):
     uid = doc["user_id"]
-    if not await remove_member(client, uid):
-        return
     await db.premium.delete_one({"user_id": uid})
     forget_premium(uid)
     try:
@@ -593,7 +484,6 @@ async def premium_expiry_loop(client):
     await asyncio.sleep(10)
     while True:
         try:
-            await warm_members(client, force=True)
             now = now_utc()
             result = await db.intents.delete_many({"timestamp": {"$lt": now - INTENT_TTL}})
             if result.deleted_count:
