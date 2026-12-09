@@ -535,7 +535,7 @@ async def premium_member_update(client, update: ChatMemberUpdated):
             await asyncio.sleep(2)
             sent = await client.send_message(
                 update.chat.id,
-                f"<b>🎉 Welcome to Premium Group!</b>\n\n{user_link(member.id, member.first_name)}\n"
+                f"<b>🎉 Welcome to Premium Group!</b>\n\n{user_line(member.id, member.first_name)}\n"
                 f"<b>⌛ Expires On:</b> {fmt_date(doc.get('expires_at'))}",
             )
             asyncio.create_task(delete_later(sent, 300))
