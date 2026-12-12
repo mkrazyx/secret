@@ -397,6 +397,16 @@ async def start(client, message):
         return await message.reply_photo(photo=PICS, caption=START_TXT, reply_markup=InlineKeyboardMarkup(start_buttons), parse_mode=enums.ParseMode.HTML)
 
     parts = data.split("_", 2)
+
+    # very old links had no group id: short_<file_id> (give the file) / files_<file_id> / file_<file_id>
+    if parts[0].lower() in ("short", "file", "files") and len(parts) > 1 and not re.fullmatch(r"-?\d+", parts[1]):
+        old_file_id = data.split("_", 1)[1]
+        if parts[0].lower() == "files":
+            return await message.reply("<b>⌛ This link is outdated. Please search again in the group.</b>")
+        if not await send_file_to_user(client, message.from_user.id, old_file_id):
+            await message.reply("<b>❌ No such file exists</b>")
+        return
+
     if len(parts) == 3:
         # also accept links made with the old words (files/short) and letter-case changes by a shortener
         parts[0] = LINK_WORDS.get(parts[0].lower(), parts[0])
