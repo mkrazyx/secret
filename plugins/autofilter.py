@@ -333,6 +333,9 @@ async def send_shortlink_page(client, user_id, file_id, chat_id):
     delete_later(msg)
     return True
 
+LINK_WORDS = {"files": "qlIpa", "short": "qIlpa", "qlipa": "qlIpa", "qilpa": "qIlpa"}
+
+
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
 
@@ -394,8 +397,12 @@ async def start(client, message):
         return await message.reply_photo(photo=PICS, caption=START_TXT, reply_markup=InlineKeyboardMarkup(start_buttons), parse_mode=enums.ParseMode.HTML)
 
     parts = data.split("_", 2)
+    if len(parts) == 3:
+        # also accept links made with the old words (files/short) and letter-case changes by a shortener
+        parts[0] = LINK_WORDS.get(parts[0].lower(), parts[0])
     if len(parts) != 3 or parts[0] not in ("qlIpa", "qIlpa"):
-        return
+        logger.error("Unknown start link from %s: %r", message.from_user.id, data)
+        return await message.reply("<b>❌ Invalid link. Please search again in the group.</b>")
     pre, payload_chat_id, file_id = parts
 
     if pre == "qIlpa":
