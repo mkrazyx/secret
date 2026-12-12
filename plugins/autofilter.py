@@ -398,15 +398,15 @@ async def start(client, message):
         return
     pre, payload_chat_id, file_id = parts
 
-    cache = await db.get_cache(f"file:{payload_chat_id}:{file_id}")
-    chat_id = cache.get("chat_id") if cache else None
-    if chat_id is None:
-        return await message.reply_text("<b>⌛ Link Expired, Search Again in Group!</b>")
-
     if pre == "qIlpa":
         if not await send_file_to_user(client, message.from_user.id, file_id):
             await message.reply("<b>❌ No such file exists</b>")
         return
+
+    cache = await db.get_cache(f"file:{payload_chat_id}:{file_id}")
+    chat_id = cache.get("chat_id") if cache else None
+    if chat_id is None:
+        return await message.reply_text("<b>⌛ Link Expired, Search Again in Group!</b>")
 
     settings = await get_settings(chat_id)
 
