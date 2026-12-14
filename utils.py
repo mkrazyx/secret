@@ -158,7 +158,7 @@ class temp(object):
     GROUP_ACCESS = {}
     SETTINGS = {}
 
-def delete_later(message, seconds=600):
+def delete_later(message, seconds=900):
     asyncio.create_task(_delete_after(message, seconds))
 
 async def _delete_after(message, seconds):

@@ -88,11 +88,8 @@ def build_results_caption(chat_id, search, files):
     cap += "</b>"
     return cap
 
-async def store_file_links(chat_id, files):
-    await db.set_cache_many([(f"file:{chat_id}:{file.file_id}", {"chat_id": chat_id}) for file in files], ttl=660)
-
 async def store_pagination(key, search):
-    await db.set_cache(f"pagination:{key}", {"search": search}, ttl=660)
+    await db.set_cache(f"pagination:{key}", {"search": search}, ttl=960)
 
 @Client.on_message(filters.group & filters.text & filters.incoming & ~filters.regex(r"^/"))
 async def give_filter(client, message):
@@ -141,7 +138,6 @@ async def next_page(bot, query):
             return await query.answer(EXPIRED, show_alert=True)
 
         buttons = await get_result_buttons(query.message.chat.id, req, key, offset, total)
-        await store_file_links(query.message.chat.id, files)
         cap = build_results_caption(query.message.chat.id, search, files)
 
         try:
@@ -252,7 +248,6 @@ async def auto_filter(client, msg, spoll=False):
     req = message.from_user.id if message.from_user else 0
     await store_pagination(key, search)
     buttons = await get_result_buttons(message.chat.id, req, key, 0, total_results)
-    await store_file_links(message.chat.id, files)
     cap = build_results_caption(message.chat.id, search, files)
 
     result = await message.reply_text(cap, reply_markup=InlineKeyboardMarkup(buttons), disable_web_page_preview=True, parse_mode=enums.ParseMode.HTML)
@@ -420,10 +415,13 @@ async def start(client, message):
             await message.reply("<b>❌ No such file exists</b>")
         return
 
-    cache = await db.get_cache(f"file:{payload_chat_id}:{file_id}")
-    chat_id = cache.get("chat_id") if cache else None
-    if chat_id is None:
-        return await message.reply_text("<b>⌛ Link Expired, Search Again in Group!</b>")
+    # the group id is inside the link, so nothing needs to be remembered and the link never expires
+    try:
+        chat_id = int(payload_chat_id)
+    except ValueError:
+        return await message.reply("<b>❌ Invalid link. Please search again in the group.</b>")
+    if not await is_group_connected(chat_id):
+        return await message.reply("<b>❌ This link is no longer active. Please search again in the group.</b>")
 
     settings = await get_settings(chat_id)
 
