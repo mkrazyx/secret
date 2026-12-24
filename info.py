@@ -40,7 +40,7 @@ premium_group = environ.get('PREMIUM_GROUP_ID', '-1003982795858')
 PREMIUM_GROUP_ID = int(premium_group) if premium_group else None
 PREMIUM_PERMANENT_LINK = environ.get('PREMIUM_PERMANENT_LINK', 'https://t.me/+n0ENmAyL2l0wZmQ1')
 PREMIUM_UPI_ID = environ.get('PREMIUM_UPI_ID', 'karthik.slice@ibl')
-PREMIUM_QR = environ.get('PREMIUM_QR', 'https://imgur.com/2dzYsbY')
+PREMIUM_QR = environ.get('PREMIUM_QR', 'https://imgur.com/dWyAU07')
 PROTECT_CONTENT = is_enabled(environ.get("PROTECT_CONTENT", "False"), False)
 SPELL_CHECK_REPLY = is_enabled(environ.get("SPELL_CHECK_REPLY", "True"), True)
 
