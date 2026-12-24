@@ -124,6 +124,10 @@ def user_line(uid, name):
 async def user_display(client, uid):
     return user_line(uid, await get_name(client, uid))
 
+def plan_block(user_html, plan, price, expiry):
+    """The same 3 lines in every premium message: User, Plan, Expiry."""
+    return f"{user_html}\n<b>• Plan: {plan} | ₹{price}\n• Expiry: {fmt_date(expiry)}</b>"
+
 ADMIN_CHATS = [chat_id for chat_id in (PREMIUM_LOG, OWNER) if chat_id]
 
 async def log_premium(client, text):
@@ -325,8 +329,7 @@ async def select_plan(client, callback):
     await callback.answer()
     await edit_message(
         callback.message,
-        f"<b>💎 Preview Panel</b>\n\n{await user_display(client, uid)}\n"
-        f"<b>✨ Plan:</b> {plan} | ₹{price}\n<b>📆 Expiry:</b> {fmt_date(exp)}",
+        f"<b>💎 Preview Panel</b>\n\n{plan_block(await user_display(client, uid), plan, price, exp)}",
         InlineKeyboardMarkup([
             [InlineKeyboardButton("✅ Confirm", callback_data=f"confact_{uid}_{key}_{price}"),
              InlineKeyboardButton("◀ Back", callback_data=f"min_app_{uid}")],
@@ -367,23 +370,16 @@ async def confirm_activation(client, callback):
     await db.intents.delete_one({"user_id": uid})
 
     markup = InlineKeyboardMarkup([[InlineKeyboardButton("✨ Premium Group", url=PREMIUM_PERMANENT_LINK)]]) if PREMIUM_PERMANENT_LINK else None
+    details = plan_block(user_line(uid, name), plan, price, exp)
+    done_text = f"<b>{'🌟 Premium Renewed ✅' if existing else '🌟 Premium Activated ✅'}</b>\n\n{details}"
     try:
-        await client.send_message(
-            uid,
-            f"<b>{'🌟 Premium Membership Renewed ✅' if existing else '🌟 Premium Membership Active ✅'}</b>\n\n"
-            f"<b>💰 Plan:</b> {plan} | ₹{price}\n<b>⌛ Expiry:</b> {fmt_date(exp)}",
-            reply_markup=markup,
-        )
+        await client.send_message(uid, done_text, reply_markup=markup)
     except Exception:
         logger.exception("Failed notifying premium user %s about activation", uid)
 
-    await log_premium(
-        client,
-        f"<b>{'🌟 Premium Renewed ✅' if existing else '🌟 Premium Activated ✅'}</b>\n\n{user_line(uid, name)}\n"
-        f"<b>• Plan:</b> {plan} | ₹{price}\n<b>• Expiry:</b> {fmt_date(exp)}",
-    )
+    await log_premium(client, done_text)
     await callback.answer("Activated")
-    await edit_message(callback.message, f"<b>✅ Activated Successfully</b>\n{user_line(uid, name)}")
+    await edit_message(callback.message, f"<b>✅ Activated Successfully</b>\n\n{details}")
 
 @Client.on_callback_query(filters.regex(r"^min_rej_"))
 @admin_only
@@ -432,9 +428,7 @@ async def build_premiums_page(page):
     async for doc in db.premium.find({"active": True}).skip(skip).limit(PREMIUMS_PAGE_SIZE):
         count += 1
         lines += [
-            f"<b>{count}.</b> {user_line(doc.get('user_id'), doc.get('username', 'User'))}",
-            f"<b>• Plan:</b> {doc.get('plan', 'N/A')}",
-            f"<b>• Expires:</b> {fmt_date(doc.get('expires_at'))}",
+            f"<b>{count}.</b> {plan_block(user_line(doc.get('user_id'), doc.get('username', 'User')), doc.get('plan', 'N/A'), doc.get('price', 'N/A'), doc.get('expires_at'))}",
             "",
         ]
 
@@ -475,9 +469,9 @@ async def my_plan(client, message):
     rem = exp - now_utc()
     remaining = f"{rem.days} Days" if rem.days > 0 else f"{rem.seconds // 3600} Hours"
     await message.reply_text(
-        f"<b>🌟 Premium Membership Active ✅</b>\n\n{user_line(user.id, user.first_name)}\n"
-        f"<b>💰 Plan:</b> {doc.get('plan')} | ₹{doc.get('price')}\n"
-        f"<b>⌛ Expiry:</b> {fmt_date(exp)}\n<b>⏳ Remaining:</b> {remaining}",
+        f"<b>🌟 Premium Active ✅</b>\n\n"
+        f"{plan_block(user_line(user.id, user.first_name), doc.get('plan'), doc.get('price'), exp)}\n"
+        f"<b>• Remaining: {remaining}</b>",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Renew Now", callback_data="buy_premium_start")]]),
     )
 
@@ -489,7 +483,7 @@ async def send_text_to_user(client, message):
 
     try:
         target = int(parts[1])
-        await client.send_message(target, f"<b>📩 Message from Administration:</b>\n\n{parts[2]}")
+        await client.send_message(target, f"<b>📩 Message from Administration:</b>\n\n<b>{parts[2]}</b>")
         await message.reply_text(f"<b>✅ Message sent to <code>{target}</code>!</b>")
     except Exception as e:
         await message.reply_text(f"<b>❌ Failed: {escape(str(e))}</b>")
@@ -523,8 +517,8 @@ async def premium_member_update(client, update: ChatMemberUpdated):
             await asyncio.sleep(2)
             sent = await client.send_message(
                 update.chat.id,
-                f"<b>🎉 Welcome to Premium Group!</b>\n\n{user_line(member.id, member.first_name)}\n"
-                f"<b>⌛ Expires On:</b> {fmt_date(doc.get('expires_at'))}",
+                f"<b>🎉 Welcome to Premium Group!</b>\n\n"
+                f"{plan_block(user_line(member.id, member.first_name), doc.get('plan', 'N/A'), doc.get('price', 'N/A'), doc.get('expires_at'))}",
             )
             asyncio.create_task(delete_later(sent, 300))
         elif member.id != OWNER:
@@ -548,8 +542,8 @@ async def expire_user(client, doc):
 
     await log_premium(
         client,
-        f"<b>❌ Premium Membership Expired & Ejected</b>\n\n{await user_display(client, uid)}\n"
-        f"<b>• Plan:</b> {doc.get('plan', 'N/A')}\n<b>• Expired On:</b> {fmt_date(doc.get('expires_at'))}",
+        f"<b>❌ Premium Membership Expired & Ejected</b>\n\n"
+        f"{plan_block(await user_display(client, uid), doc.get('plan', 'N/A'), doc.get('price', 'N/A'), doc.get('expires_at'))}",
     )
 
 async def remind_user(client, doc):
