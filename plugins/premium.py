@@ -33,12 +33,12 @@ def plan_lines():
         for i, (_, name, price) in enumerate(PLANS.values())
     )
 
-PREMIUM_MENU_TEXT = f"<b>🌟 Choose Your Plan:-\n\n{plan_lines()}</b>"
 PAYMENT_TEXT = (
-    "<b>📸 Use QR CODE or UPI ID to Pay:\n\n💳 UPI ID:</b>"
-    f" <code>{PREMIUM_UPI_ID}</code>\n\n<b><u>🌟 Choose Your Plan:-</u>\n{plan_lines()}</b>"
+    "<b>📸 Use QR CODE↑ or UPI ID↓ to Pay:\n\n💳 UPI ID:</b>"
+    f" <code>{PREMIUM_UPI_ID}</code>\n\n<b><u>🌟 Plans:-</u>\n{plan_lines()}"
+    "\n\n1️⃣ Pay your plan amount\n2️⃣ Tap I Paid ✅\n3️⃣ Send the screenshot</b>"
 )
-MENU_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Click Here To Pay", callback_data="click_here_to_pay")]])
+PAY_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("✅ I Paid", callback_data="minimal_send_proof")]])
 
 def fmt_date(dt):
     return (dt + timedelta(hours=5, minutes=30)).strftime("%d %b, %Y") if isinstance(dt, datetime) else "N/A"
@@ -192,40 +192,28 @@ async def plan_dates(uid, key):
     start = current if isinstance(current, datetime) and current > now else now
     return existing, name, price, start + timedelta(days=days)
 
+async def send_payment_screen(client, chat_id):
+    try:
+        await client.send_photo(chat_id, photo=PREMIUM_QR, caption=PAYMENT_TEXT, reply_markup=PAY_MARKUP)
+    except Exception:
+        logger.exception("Could not send the payment QR, check PREMIUM_QR")
+        await client.send_message(chat_id, PAYMENT_TEXT, reply_markup=PAY_MARKUP)
+
 @Client.on_message(filters.command("premium") & filters.private)
-@Client.on_callback_query(filters.regex(r"^buy_premium_start$"))
+@Client.on_callback_query(filters.regex(r"^(buy_premium_start|buy_premium_start2|click_here_to_pay)$"))
 async def premium_menu(client, update):
     try:
         if isinstance(update, CallbackQuery):
             await update.answer()
-            await update.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
+            await send_payment_screen(client, update.message.chat.id)
+            try:
+                await update.message.delete()
+            except Exception:
+                pass
         else:
-            await update.reply_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
+            await send_payment_screen(client, update.chat.id)
     except Exception:
-        logger.exception("Premium menu failed")
-
-@Client.on_callback_query(filters.regex(r"^buy_premium_start2$"))
-async def premium_try_again(client, callback):
-    try:
-        await callback.answer()
-        await callback.message.edit_text(PREMIUM_MENU_TEXT, reply_markup=MENU_MARKUP)
-    except Exception:
-        logger.exception("Premium Try Again failed for user %s", callback.from_user.id)
-
-@Client.on_callback_query(filters.regex(r"^click_here_to_pay$"))
-async def click_here_to_pay_cb(client, callback):
-    await callback.answer()
-    chat_id = callback.message.chat.id
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("✅ I Paid", callback_data="minimal_send_proof")]])
-    try:
-        await client.send_photo(chat_id, photo=PREMIUM_QR, caption=PAYMENT_TEXT, reply_markup=markup)
-    except Exception:
-        logger.exception("Could not send the payment QR, check PREMIUM_QR")
-        await client.send_message(chat_id, PAYMENT_TEXT, reply_markup=markup)
-    try:
-        await callback.message.delete()
-    except Exception:
-        pass
+        logger.exception("Premium payment screen failed")
 
 @Client.on_callback_query(filters.regex(r"^minimal_send_proof$"))
 async def send_proof_cb(client, callback):
