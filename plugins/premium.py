@@ -27,18 +27,12 @@ PROOF_LOCKS = {}
 WARM_INTERVAL = 600
 last_warm = None
 
-def plan_lines():
-    return "\n".join(
-        f"{'🔹' if i % 2 == 0 else '🔸'} ₹{price}{' ' * (7 - 2 * len(str(price)))}– {name}"
-        for i, (_, name, price) in enumerate(PLANS.values())
-    )
-
 PAYMENT_TEXT = (
-    "<b>📸 Use QR CODE↑ or UPI ID↓ to Pay:\n\n💳 UPI ID:</b>"
-    f" <code>{PREMIUM_UPI_ID}</code>\n\n<b><u>🌟 Plans:-</u>\n{plan_lines()}"
-    "\n\n1️⃣ Pay your plan amount\n2️⃣ Tap I Paid ✅\n3️⃣ Send the screenshot</b>"
+    "<b>📸 Use QR CODE↑ or UPI ID↓ to Pay:</b>\n\n"
+    f"<b>💳 UPI ID:</b> <code>{PREMIUM_UPI_ID}</code>\n\n"
+    "<b>1️⃣ Pay The Plan Amount\n2️⃣ Click ‘I Paid ✅’\n3️⃣ Send Screenshot</b>"
 )
-PAY_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("✅ I Paid", callback_data="minimal_send_proof")]])
+PAY_MARKUP = InlineKeyboardMarkup([[InlineKeyboardButton("I Paid ✅", callback_data="minimal_send_proof")]])
 
 def fmt_date(dt):
     return (dt + timedelta(hours=5, minutes=30)).strftime("%d %b, %Y") if isinstance(dt, datetime) else "N/A"
@@ -239,6 +233,7 @@ async def send_proof_cb(client, callback):
     await client.send_message(
         callback.message.chat.id,
         "<b>📸 Send Payment Proof!\n\nPlease upload your transaction screenshot for verification!</b>",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀ Back", callback_data="buy_premium_start")]]),
     )
 
 @Client.on_message(filters.private & (filters.photo | filters.document) & ~filters.command(["start", "premium"]))
