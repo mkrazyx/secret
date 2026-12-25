@@ -230,11 +230,33 @@ async def send_proof_cb(client, callback):
     except Exception:
         pass
 
-    await client.send_message(
+    prompt = await client.send_message(
         callback.message.chat.id,
         "<b>📸 Send Payment Proof!\n\nPlease upload your transaction screenshot for verification!</b>",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀ Back", callback_data="buy_premium_start")]]),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀ Back", callback_data="back_to_pay")]]),
     )
+    try:
+        await db.intents.update_one({"user_id": callback.from_user.id}, {"$set": {"prompt_msg_id": prompt.id}})
+    except Exception:
+        logger.exception("Could not save the proof prompt id for user %s", callback.from_user.id)
+
+@Client.on_callback_query(filters.regex(r"^back_to_pay$"))
+async def back_to_pay_cb(client, callback):
+    """Back only works while no screenshot has been sent."""
+    intent = await db.intents.find_one({"user_id": callback.from_user.id})
+    if not intent or intent.get("action") != "i_paid_clicked":
+        try:
+            await callback.message.edit_reply_markup(None)
+        except Exception:
+            pass
+        text = "Your payment proof is already sent. Please wait for approval." if intent and intent.get("action") == "screenshot_sent" else "This button is no longer active."
+        return await callback.answer(text, show_alert=True)
+    await callback.answer()
+    await send_payment_screen(client, callback.message.chat.id)
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
 
 @Client.on_message(filters.private & (filters.photo | filters.document) & ~filters.command(["start", "premium"]))
 async def screenshot_handler(client, message):
@@ -287,6 +309,11 @@ async def handle_proof(client, message, user):
         )
 
     await message.reply_text("<b>✅ Payment proof submitted for verification, Please Wait.</b>")
+    if intent.get("prompt_msg_id"):
+        try:
+            await client.edit_message_reply_markup(user.id, int(intent["prompt_msg_id"]), None)
+        except Exception:
+            pass
     try:
         await db.intents.update_one(
             {"user_id": user.id},
